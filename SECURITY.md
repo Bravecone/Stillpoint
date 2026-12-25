@@ -2,7 +2,7 @@
 
 ## Report a problem
 
-Please do not describe a security problem in a public issue. Use **Security → Report a vulnerability** in this repository; only the maintainer can read it. Leave out private screenshots and recordings. Only the newest version receives corrections.
+Please do not describe a security problem in a public issue. Use **Security → Report a vulnerability** in this repository; only the maintainer can read it. Leave out private screenshots and recordings. Corrections are made only to the newest version, without a promise that or when there will be one.
 
 ## What Stillpoint does with your data
 

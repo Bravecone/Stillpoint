@@ -138,7 +138,7 @@ The programs are then in `target\release`. Packages, further tests, and how to c
 | `scripts\` | Build, package, install, and tests |
 | `prototypes\recording\` | `recprobe`, a test tool for the recorder. Not part of the application |
 
-Problems and suggestions are welcome as issues. Each version is published here as one commit, so an accepted change arrives with the next version.
+Issues and contributions are welcome. Stillpoint is provided as it is: there is no promise of support, response times, or future versions. Each version is published here as one commit, so an accepted change appears with a later version, if there is one.
 
 ## Licence
 
