@@ -1,0 +1,31 @@
+# Stillpoint example configuration.
+#
+# Settings writes this file for you. To edit by hand, copy it to config.toml in the data folder:
+#   Installed: %LOCALAPPDATA%\Stillpoint\config.toml
+#   Portable:  data\config.toml next to stillpoint.exe
+
+quick_capture_hotkey = "PrintScreen"
+annotate_capture_hotkey = "Shift+PrintScreen"
+# active_window_hotkey = "Alt+PrintScreen"
+# repeat_region_hotkey = "Ctrl+Shift+R"
+
+clipboard_enabled = true
+auto_save_enabled = false
+# Empty = "captures" in the data folder. A relative path is relative to the data folder.
+# save_directory = "C:\\Users\\YourName\\Pictures\\Stillpoint"
+filename_prefix = "Stillpoint"
+
+# "system", "dark", or "light"
+theme = "system"
+show_magnifier_by_default = false
+show_shortcut_hints = true
+show_completion_notification = true
+
+# Annotation defaults
+default_annotation_color = "#EF4444"
+default_stroke_size = "M"
+default_redaction_mode = "opaque"
+
+# Advanced: on-demand capture worker idle retention (seconds; 0 = unload immediately)
+worker_idle_timeout_secs = 180
+drag_threshold_dip = 4.0

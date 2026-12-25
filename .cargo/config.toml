@@ -1,0 +1,4 @@
+# Tests use generated pictures and sound instead of the real screen and devices, also when
+# somebody forgets to say so. It has no effect on the programs that are built.
+[env]
+STILLPOINT_TEST_SYNTHETIC_DESKTOP = "1"

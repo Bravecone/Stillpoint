@@ -1,0 +1,4 @@
+# The version releases are built with. A different compiler gives different programs.
+# See docs/BUILDING.md before changing it.
+[toolchain]
+channel = "1.100.0"

@@ -1,0 +1,24 @@
+[package]
+name = "stillpoint-output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+stillpoint-core = { path = "../stillpoint-core" }
+png.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+] }
+
+[dev-dependencies]
+windows = { workspace = true, features = ["Win32_Security", "Win32_System_StationsAndDesktops"] }

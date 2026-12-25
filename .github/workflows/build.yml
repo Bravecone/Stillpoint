@@ -1,0 +1,84 @@
+# Checks every change, and builds the packages for a version tag or on request.
+# It publishes nothing: a person downloads, checks, and releases the packages.
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # With the event, so that a push does not cancel a package build started by hand.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+env:
+  # Tests then use generated pictures and sound instead of the screen and devices.
+  STILLPOINT_TEST_SYNTHETIC_DESKTOP: '1'
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Nothing private in the files or the history
+        shell: pwsh
+        run: ./scripts/check-repository.ps1
+      - name: Get the scanners, only with the expected checksum
+        shell: pwsh
+        run: |
+          $tools = @(
+            @('https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_windows_x64.zip', 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e'),
+            @('https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-pc-windows-msvc.tar.gz', '244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c'))
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/tools" | Out-Null
+          foreach ($t in $tools) {
+            $file = Join-Path $env:RUNNER_TEMP (Split-Path -Leaf $t[0])
+            Invoke-WebRequest $t[0] -OutFile $file
+            if ((Get-FileHash $file).Hash -ne $t[1]) { throw "Unexpected checksum: $file" }
+            tar -xf $file -C "$env:RUNNER_TEMP/tools"
+            if ($LASTEXITCODE -ne 0) { throw "Could not unpack $file" }
+          }
+      - name: Secrets
+        shell: pwsh
+        run: '& "$env:RUNNER_TEMP/tools/gitleaks.exe" git --no-banner --redact --log-opts=--all .'
+      - name: Vulnerabilities, licences, and sources of the libraries
+        shell: pwsh
+        run: |
+          $deny = (Get-ChildItem "$env:RUNNER_TEMP/tools" -Recurse -Filter cargo-deny.exe)[0].FullName
+          & $deny check
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: cargo test --workspace --locked --no-fail-fast
+  package:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [checks, test]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the build number is the number of commits
+          persist-credentials: false
+      - run: cargo fetch --locked
+      - name: Build
+        shell: pwsh
+        run: ./scripts/build-release.ps1
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package.ps1 -NoPortableCopy
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: dist/packages/
+          if-no-files-found: error
+          retention-days: 14

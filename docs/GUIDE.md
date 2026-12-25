@@ -1,0 +1,92 @@
+# Guide
+
+## Start, install, update, remove
+
+Stillpoint runs from any folder of yours. Installing it is optional and adds entries in the Start menu, starting with Windows, and a way back to earlier versions.
+
+| | Unpacked (portable) | Installed |
+|---|---|---|
+| **Start** | `stillpoint.exe` in the folder | Start menu → Stillpoint |
+| **Settings and captures** | `data` beside the program | `%LOCALAPPDATA%\Stillpoint`, unless you choose another folder for captures |
+| **Update** | Tray menu → **Exit**, then unpack the new zip over the folder. `data` stays | Unpack the new zip into a new folder, start `stillpoint-settings.exe` there, and choose **Update** |
+| **Go back** | Keep the old zip | Settings → General → **Go back to …** |
+| **Remove** | Exit, save what you need from `data`, delete the folder | Settings → General → **Remove Stillpoint…**, or Windows Settings → Apps |
+
+A portable copy can also be moved, for example to a USB drive: exit first, then move the whole folder. The file `portable.txt` keeps settings and captures in `data`; without it they are kept as in an installed copy.
+
+### Install on this computer
+
+Start the unpacked copy, open Settings from the tray menu, and choose **Install** on the page General. No administrator rights are needed, and other users of the computer are not affected.
+
+- The programs go to `%LOCALAPPDATA%\Programs\Stillpoint`. Every file is compared with the list in the download first and again afterwards.
+- Your settings and captures are **copied**. The unpacked folder stays as it is; delete it when you no longer need it. If Stillpoint was installed before, the settings and captures there stay, and those of the unpacked copy are not taken over.
+- Nothing is installed while the editor has unsaved edits or a recording runs.
+- An update saves the version before it. Up to five are kept.
+
+**Removing** deletes the programs, their earlier versions, and the shortcuts. **Captures and recordings are never deleted.** Settings stay too, unless you say otherwise when asked. One file, `stillpoint-removed-….tmp`, can remain in the folder for temporary files (`%TEMP%`), because a program cannot delete itself while it runs. You can delete it.
+
+### Check the download
+
+In PowerShell, in the folder of the download:
+
+```powershell
+Get-FileHash .\Stillpoint-*-portable.zip
+```
+
+The result must match the line in `SHA256SUMS.txt` of the same release.
+
+## Take a screenshot
+
+`PrintScreen`, then click a window or drag an area. The picture is copied to the clipboard. Settings → **Output** switches automatic saving on and sets the folder and file names.
+
+With **Quick: Adjust** in the tray menu, the area stays open for changes until you confirm it.
+
+## Annotate
+
+`Shift+PrintScreen` captures and shows the tools at once. **Edit** in the tray menu opens the latest capture in the editor. You can also open, drop, or paste a picture there. Your original stays as it is: **Save** suggests a new file.
+
+## Record
+
+See [From key to recording](../README.md#from-key-to-recording). During a recording, the small bar and the tray menu have **Pause** and **Stop**. The usual limit is 30 minutes; Settings → **Recording** changes it, and also quality, sound, and pointer.
+
+## Edit a recording
+
+| To | Do this |
+|---|---|
+| Shorten it | Pull the blue ends of the film strip |
+| Cut something out | Drag over the strip, then **Cut out**. Click the grey part to bring it back |
+| Drop dull moments | **Remove still parts** |
+| Show a mark only for a while | Pull the ends of its bar under the strip |
+| Get a GIF | Choose GIF in the menu beside **Copy** |
+
+A new mark is shown for 3 seconds. **Hide** lasts for the whole recording until you change it.
+
+## Shortcuts in the editor
+
+| | |
+|---|---|
+| `V` `C` | Select, Crop |
+| `A` `L` `R` `E` `H` `P` `T` `N` `X` | Arrow, Line, Box, Ellipse, Marker, Pen, Text, Step, Hide |
+| `Ctrl+C` `Ctrl+S` | Copy, Save |
+| `Ctrl+Z` `Ctrl+Y` `Ctrl+D` | Undo, Redo, Duplicate |
+| `Ctrl+0` `Ctrl+1` | Whole picture, 100% |
+| `Space`, arrows, `Home`, `End` | In a recording: play, one picture on or back, start, end |
+
+## When something does not work
+
+### PrintScreen does nothing
+
+- **Another program uses the key.** Settings → **Hotkeys** shows it. Choose another shortcut or free the key there. In Windows 11, also check Settings → Accessibility → Keyboard → "Use the Print screen key to open screen capture".
+- **A program running as administrator is in front.** Windows withholds the key. Click the taskbar first, or set a second shortcut under Settings → **Hotkeys** → **Suggest Second Shortcuts**.
+
+### Recording is refused
+
+The graphics card cannot encode H.264. Allow the processor to do it in Settings → **Recording**.
+
+### Installing is refused
+
+The message names the reason, for example an editor with unsaved edits. If it says that files are missing or were changed, unpack the zip again; if Windows refuses to create a file, look at the history of your security software.
+
+### Security software reports Stillpoint
+
+Compare the checksum. If it matches, please report it with the name of the detection. Do not switch your protection off.

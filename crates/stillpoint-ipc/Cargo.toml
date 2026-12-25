@@ -1,0 +1,18 @@
+[package]
+name = "stillpoint-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+stillpoint-core = { path = "../stillpoint-core" }
+stillpoint-windows = { path = "../stillpoint-windows" }
+serde_json.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

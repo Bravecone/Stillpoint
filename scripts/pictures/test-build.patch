@@ -1,0 +1,47 @@
+diff --git a/crates/stillpoint-capture/src/lib.rs b/crates/stillpoint-capture/src/lib.rs
+index 99cf240..085d323 100644
+--- a/crates/stillpoint-capture/src/lib.rs
++++ b/crates/stillpoint-capture/src/lib.rs
+@@ -732,6 +732,10 @@ pub fn capture_frozen_with_fallback(
+ fn synthetic_desktop() -> FrozenDesktop {
+     let vb = get_virtual_screen_bounds();
+     let (w, h) = (vb.width().max(1), vb.height().max(1));
++    if let Ok(image) = BgraImage::load_from_file(std::path::Path::new(&std::env::var("STILLPOINT_PICTURE").unwrap_or_default())) {
++        assert_eq!((image.width, image.height), (w as u32, h as u32));
++        return FrozenDesktop::Cpu { desktop: CpuFrozenDesktop { virtual_bounds: vb, image }, backend: CaptureBackend::GdiBitBlt };
++    }
+     let bgra = (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x * 255 / w) as u8, (y * 255 / h) as u8, 120, 255])).collect();
+     FrozenDesktop::Cpu {
+         desktop: CpuFrozenDesktop { virtual_bounds: vb, image: BgraImage { width: w as u32, height: h as u32, bgra } },
+diff --git a/crates/stillpoint-overlay/src/lib.rs b/crates/stillpoint-overlay/src/lib.rs
+index 07bf448..798275f 100644
+--- a/crates/stillpoint-overlay/src/lib.rs
++++ b/crates/stillpoint-overlay/src/lib.rs
+@@ -69,7 +69,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
+ };
+ use windows::Win32::UI::WindowsAndMessaging::{
+     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+-    DispatchMessageW, FindWindowW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
++    DispatchMessageW, FindWindowW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
+     HWND_TOPMOST, IsWindowVisible,
+     IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
+     IDC_SIZEWE, LoadCursorW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+@@ -88,6 +88,10 @@ pub use editor::{
+     EditorLaunchOptions, OpenEditor, open_editors, run_editor_workflow_self_test, run_image_editor,
+ };
+ 
++static POSTED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
++#[allow(non_snake_case)]
++unsafe fn GetCursorPos(p: &mut POINT) -> windows::core::Result<()> { let v = POSTED.load(std::sync::atomic::Ordering::SeqCst); *p = POINT { x: (v & 0xffff) as i32, y: (v >> 16 & 0xffff) as i32 }; Ok(()) }
++
+ /// Whether a capture overlay is showing on the caller's desktop.
+ pub fn capture_in_progress() -> bool {
+     unsafe { FindWindowW(OVERLAY_CLASS, None) }
+@@ -1720,6 +1724,7 @@ unsafe extern "system" fn overlay_wndproc(
+     wparam: WPARAM,
+     lparam: LPARAM,
+ ) -> LRESULT {
++    if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP) { POSTED.store(lparam.0, std::sync::atomic::Ordering::SeqCst); }
+     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut OverlayState;
+     if ptr.is_null() {
+         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };

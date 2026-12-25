@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/stillpoint-core",
+    "crates/stillpoint-windows",
+    "crates/stillpoint-capture",
+    "crates/stillpoint-output",
+    "crates/stillpoint-annotate",
+    "crates/stillpoint-overlay",
+    "crates/stillpoint-ipc",
+    "crates/stillpoint-record",
+    "crates/stillpoint-setup",
+    "crates/stillpoint-settings",
+    "crates/stillpoint-app",
+]
+exclude = ["prototype", "prototypes"]
+
+[workspace.package]
+version = "0.11.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+png = "0.18"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+windows-numerics = "0.3"
+windows = "0.62"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# Pixel by pixel, these are ten times slower without it, and so are their tests.
+[profile.dev.package.stillpoint-record]
+opt-level = 2
+
+[profile.dev.package.stillpoint-annotate]
+opt-level = 2

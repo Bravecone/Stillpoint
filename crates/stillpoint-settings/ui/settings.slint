@@ -1,0 +1,1657 @@
+import { AboutSlint, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+
+// The colours of the image editor (editor/render.rs), so that all windows belong together.
+global Look {
+    in-out property <bool> dark: true;
+    out property <color> canvas: dark ? #19191b : #e6e6e8;
+    out property <color> panel: dark ? #252528 : #fdfdfd;
+    out property <color> well: dark ? #1f1f21 : #f4f4f5;
+    out property <color> raise: dark ? #36363a : #e7e7ea;
+    out property <color> line: dark ? #3a3a3f : #d2d2d7;
+    out property <color> ink: dark ? #f3f3f4 : #1b1b1d;
+    out property <color> dim: dark ? #a9a9b0 : #5d5d65;
+    out property <color> faint: dark ? #6b6b72 : #a0a0a8;
+    out property <color> accent: dark ? #58bdff : #0878c9;
+    out property <color> on: dark ? #58bdff29 : #0878c91f;
+    out property <color> solid: dark ? #f3f3f4 : #1b1b1d;
+    out property <color> solid-hover: dark ? #dadadb : #363638;
+    out property <color> on-solid: dark ? #19191b : #ffffff;
+    out property <color> amber: dark ? #fbbf24 : #b45309;
+    out property <color> green: dark ? #4ade80 : #15803d;
+}
+
+component PageTitle inherits Text {
+    font-size: 20px;
+    font-weight: 600;
+    color: Look.ink;
+}
+
+component Note inherits Text {
+    font-size: 12px;
+    color: Look.dim;
+    wrap: word-wrap;
+}
+
+component Heading inherits Text {
+    font-size: 13px;
+    font-weight: 600;
+    color: Look.ink;
+}
+
+component Card inherits Rectangle {
+    border-radius: 9px;
+    background: Look.panel;
+    border-width: 1px;
+    border-color: Look.line;
+}
+
+component Switch inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? Look.accent : Look.faint;
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        x: checked ? 21px : 3px;
+        y: 3px;
+        background: Look.panel;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            checked = !checked;
+            root.toggled(checked);
+        }
+    }
+}
+
+// One decision: what it is on the left, the choice on the right.
+component OptionRow inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> last;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+            Heading { text: title; }
+            Note { text: note; font-size: 11.5px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                @children
+            }
+        }
+    }
+
+    if !last : Rectangle {
+        x: 14px;
+        y: parent.height - 1px;
+        width: parent.width - 28px;
+        height: 1px;
+        background: Look.line;
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 7px;
+    background: active
+        ? Look.on
+        : (ta.has-hover ? Look.raise : transparent);
+
+    // Crisp Windows 11 left active accent pill
+    if active : Rectangle {
+        x: 3px;
+        y: 8px;
+        width: 3px;
+        height: parent.height - 16px;
+        border-radius: 1.5px;
+        background: Look.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        alignment: start;
+        Text {
+            text: label;
+            font-size: 13px;
+            font-weight: active ? 600 : 500;
+            color: active
+                ? Look.accent
+                : Look.ink;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in-out property <bool> checked;
+    callback toggled(bool);
+
+    border-radius: 9px;
+    background: Look.panel;
+    border-width: 1px;
+    border-color: Look.line;
+
+    // No height of its own: a longer note wraps, and the card has to grow with it.
+    HorizontalLayout {
+        padding: 13px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: title;
+                font-size: 13px;
+                font-weight: 600;
+                color: Look.ink;
+            }
+            Text {
+                text: subtitle;
+                font-size: 11px;
+                color: Look.dim;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Switch {
+                checked <=> root.checked;
+                toggled(on) => { root.toggled(on); }
+            }
+        }
+    }
+}
+
+component ChoiceChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 30px;
+    min-width: 64px;
+    border-radius: 6px;
+    background: selected
+        ? Look.on
+        : (ta.has-hover ? Look.raise : Look.well);
+    border-width: 1px;
+    border-color: selected
+        ? Look.accent
+        : Look.line;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: label;
+            font-size: 12px;
+            font-weight: selected ? 600 : 500;
+            color: selected
+                ? Look.accent
+                : Look.ink;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    callback clicked();
+
+    height: 32px;
+    min-width: 78px;
+    border-radius: 7px;
+    background: primary
+        ? (ta.has-hover ? Look.solid-hover : Look.solid)
+        : (ta.has-hover ? Look.raise : Look.well);
+    border-width: primary ? 0px : 1px;
+    border-color: Look.line;
+
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        alignment: center;
+        Text {
+            text: label;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: primary ? Look.on-solid : Look.ink;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component HotkeyStatusText inherits Text {
+    in property <int> state-code; // 0=neutral, 1=active/ok, 2=conflict/error
+
+    font-size: 11.5px;
+    wrap: word-wrap;
+    color: state-code == 1
+        ? Look.green
+        : (state-code == 2 ? Look.amber : Look.dim);
+}
+
+component ShortcutRecorderRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> shortcut;
+    in property <string> status-text;
+    in property <int> status-code;
+    in property <bool> optional: false;
+    in property <bool> is-recording: false;
+    in property <string> recording-preview: "";
+    in property <string> change-label: "Record";
+
+    callback toggle-record();
+    callback clear-shortcut();
+
+    spacing: 4px;
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: stretch;
+
+        Text {
+            text: label;
+            width: 146px;
+            font-size: 13px;
+            font-weight: optional ? 500 : 600;
+            color: optional
+                ? Look.ink
+                : Look.ink;
+            vertical-alignment: center;
+        }
+
+        // Interactive keyboard shortcut recorder box (replaces manual text entry)
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 36px;
+            border-radius: 7px;
+            background: is-recording
+                ? Look.on
+                : (rec-ta.has-hover ? Look.raise : Look.well);
+            border-width: is-recording ? 2px : 1px;
+            border-color: is-recording
+                ? Look.accent
+                : (status-code == 2 ? Look.amber : Look.line);
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: is-recording
+                        ? (recording-preview != "" ? (recording-preview + "…") : "Press shortcut… (Esc to cancel)")
+                        : (shortcut != "" ? shortcut : "Not assigned");
+                    font-family: is-recording || shortcut == "" ? "Segoe UI Variable Text" : "Cascadia Mono";
+                    font-size: is-recording ? 12px : 12.5px;
+                    font-weight: is-recording || shortcut != "" ? 600 : 400;
+                    color: is-recording
+                        ? Look.accent
+                        : (shortcut != "" ? Look.ink : Look.faint);
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: is-recording ? "Listening" : change-label;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: is-recording
+                        ? Look.accent
+                        : Look.dim;
+                    vertical-alignment: center;
+                }
+            }
+
+            rec-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle-record(); }
+            }
+        }
+
+        if optional && shortcut != "" && !is-recording : Rectangle {
+            width: 58px;
+            height: 36px;
+            border-radius: 7px;
+            background: clr-ta.has-hover ? Look.raise : Look.well;
+            border-width: 1px;
+            border-color: Look.line;
+
+            Text {
+                text: "Clear";
+                font-size: 11.5px;
+                font-weight: 600;
+                color: Look.ink;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            clr-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.clear-shortcut(); }
+            }
+        }
+    }
+
+    if status-text != "" && (!optional || shortcut != "" || is-recording) : HorizontalLayout {
+        padding-left: 156px;
+        HotkeyStatusText {
+            text: status-text;
+            state-code: status-code;
+
+        }
+    }
+}
+
+component SizeStepperRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <int> value;
+    in property <int> min-val;
+    in property <int> max-val;
+    in property <int> step-val: 1;
+    in property <color> preview-color: #38bdf8;
+    in property <bool> show-bar: true;
+    callback value-changed(int);
+
+    spacing: 10px;
+    height: 32px;
+
+    Text {
+        text: label;
+        width: 146px;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: Look.ink;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+        background: minus-ta.has-hover ? Look.raise : Look.well;
+        border-width: 1px;
+        border-color: Look.line;
+        Text {
+            text: "-";
+            font-size: 14px;
+            font-weight: 700;
+            color: value <= min-val ? Look.faint : Look.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        minus-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                if value > min-val {
+                    root.value-changed(max(min-val, value - step-val));
+                }
+            }
+        }
+    }
+
+    // Visual proportional size indicator track
+    Rectangle {
+        horizontal-stretch: 1;
+        height: 28px;
+        border-radius: 6px;
+        background: Look.well;
+        border-width: 1px;
+        border-color: Look.line;
+
+        if show-bar : Rectangle {
+            x: 10px;
+            y: (parent.height - clamp(value * 0.75px, 2px, 16px)) / 2;
+            width: max(8px, (parent.width - 20px) * ((value - min-val) / max(1, max-val - min-val)));
+            height: clamp(value * 0.75px, 2px, 16px);
+            border-radius: self.height / 2;
+            background: preview-color;
+        }
+        if !show-bar : Text {
+            text: "Aa  Sample";
+            font-size: clamp(value * 0.55px, 10px, 20px);
+            font-weight: 600;
+            color: preview-color;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    Rectangle {
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+        background: plus-ta.has-hover ? Look.raise : Look.well;
+        border-width: 1px;
+        border-color: Look.line;
+        Text {
+            text: "+";
+            font-size: 14px;
+            font-weight: 700;
+            color: value >= max-val ? Look.faint : Look.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        plus-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                if value < max-val {
+                    root.value-changed(min(max-val, value + step-val));
+                }
+            }
+        }
+    }
+
+    Text {
+        text: value + " px";
+        width: 46px;
+        font-family: "Cascadia Mono";
+        font-size: 12px;
+        font-weight: 600;
+        color: Look.accent;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component TokenChip inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+
+    height: 24px;
+    border-radius: 5px;
+    background: tk-ta.has-hover ? Look.raise : Look.well;
+    border-width: 1px;
+    border-color: Look.line;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: center;
+        Text {
+            text: label;
+            font-family: "Cascadia Mono";
+            font-size: 10.5px;
+            font-weight: 500;
+            color: Look.accent;
+            vertical-alignment: center;
+        }
+    }
+
+    tk-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    in property <string> window-title: "Stillpoint Settings";
+    title: window-title;
+    preferred-width: 780px;
+    preferred-height: 580px;
+    min-width: 680px;
+    min-height: 500px;
+
+    in-out property <bool> dark: true;
+    in-out property <int> active-tab: 0; // 0=General, 1=Capture, 2=Hotkeys, 3=Output, 4=Advanced, 5=Privacy&About, 6=Recording
+
+    // General
+    in-out property <int> theme-index: 0; // 0=System, 1=Dark, 2=Light
+    in-out property <bool> start-with-windows: false;
+    in-out property <string> startup-subtitle: "Automatically launch Stillpoint in the system tray when you sign in to Windows (per-user HKCU Run key; no admin required).";
+    in-out property <bool> show-shortcut-hints: true;
+    in-out property <bool> show-notifications: true;
+    in-out property <bool> show-magnifier: false;
+
+    // Capture & Annotation defaults
+    in-out property <int> quick-behavior-index: 0; // 0=Instant, 1=Adjustable
+    in-out property <string> default-color-hex: "#EF4444";
+    in-out property <int> default-stroke-px: 4;
+    in-out property <int> default-font-px: 20;
+    in-out property <int> default-highlight-px: 22;
+    in-out property <string> default-redaction-mode: "opaque";
+    in-out property <string> drag-threshold-dip: "4";
+
+    // Hotkeys (state: 0=neutral, 1=active/available, 2=conflict/invalid)
+    in-out property <string> quick-hotkey: "PrintScreen";
+    in-out property <string> annotate-hotkey: "Shift+PrintScreen";
+    in-out property <string> active-window-hotkey: "";
+    in-out property <string> repeat-region-hotkey: "";
+    in-out property <string> quick-hk-status: "";
+    in-out property <int> quick-hk-state: 0;
+    in-out property <string> annotate-hk-status: "";
+    in-out property <int> annotate-hk-state: 0;
+    in-out property <string> active-win-hk-status: "";
+    in-out property <int> active-win-hk-state: 0;
+    in-out property <string> repeat-hk-status: "";
+    in-out property <int> repeat-hk-state: 0;
+    in-out property <string> quick-admin-hotkey: "";
+    in-out property <string> quick-admin-hk-status: "";
+    in-out property <int> quick-admin-hk-state: 0;
+    in-out property <string> annotate-admin-hotkey: "";
+    in-out property <string> annotate-admin-hk-status: "";
+    in-out property <int> annotate-admin-hk-state: 0;
+    in-out property <string> hotkey-diagnostics: "";
+
+    // Screen recording
+    in-out property <string> record-hotkey: "Ctrl+PrintScreen";
+    in-out property <string> record-hk-status: "";
+    in-out property <int> record-hk-state: 0;
+    in-out property <string> repeat-recording-hotkey: "";
+    in-out property <string> repeat-recording-hk-status: "";
+    in-out property <int> repeat-recording-hk-state: 0;
+    in-out property <int> rec-quality: 1; // 0=Small, 1=Standard, 2=High
+    in-out property <int> rec-format: 0; // 0=H.264, 1=AV1 where needed
+    in-out property <int> rec-fps: 60;
+    in-out property <bool> rec-pointer: true;
+    in-out property <bool> rec-frame: true;
+    in-out property <bool> rec-sound: false;
+    in-out property <bool> rec-microphone: false;
+    in-out property <bool> rec-software: false;
+    in-out property <int> rec-max-minutes: 30;
+
+    // Live shortcut recording state (-1 = idle, 0..5 = recording slot)
+    in-out property <int> recording-slot: -1;
+    in-out property <string> recording-preview: "";
+    in-out property <string> recording-hint: "";
+
+    // Output
+    in-out property <bool> clipboard-enabled: true;
+    in-out property <bool> auto-save-enabled: false;
+    in-out property <string> save-directory: "";
+    in-out property <string> filename-prefix: "Stillpoint";
+    in-out property <string> filename-pattern: "{prefix}_{date}_{time}";
+    in-out property <string> filename-preview: "Stillpoint_2026-12-20_14-35-08.png";
+    in-out property <string> filename-fallback-preview: "Stillpoint_2026-12-20_14-35-08.png";
+    in-out property <bool> filename-uses-window-meta: false;
+
+    // Advanced
+    in-out property <string> worker-timeout-secs: "180";
+    in-out property <string> config-path-display: "";
+    in property <bool> portable: false;
+    in-out property <string> worker-diag-summary: "Resident tray host stays lightweight (~3-5 MB); capture worker loads on demand.";
+    in-out property <string> save-banner: "";
+
+    // Build identity (Privacy & About)
+    in-out property <string> app-version-display: "";
+    in-out property <string> app-build-details: "";
+    in-out property <string> app-exe-path: "";
+
+    // The installation: 0 = nothing to offer, 1 = an unpacked download, 2 = the installed copy
+    in-out property <int> setup-kind: 0;
+    in-out property <string> setup-title: "";
+    in-out property <string> setup-note: "";
+    in-out property <string> setup-button: ""; // empty when it is not possible
+    in-out property <bool> setup-shortcuts: true;
+    in-out property <bool> setup-startup: false;
+    in-out property <bool> setup-busy: false;
+    in-out property <bool> setup-done: false;
+    in-out property <string> setup-result: "";
+    in-out property <string> setup-previous: "";
+    in-out property <bool> setup-can-remove: true;
+    callback setup-install();
+    callback setup-open-installed();
+    callback setup-go-back();
+    callback setup-remove();
+
+    callback theme-changed(int);
+    callback tab-changed(int);
+    callback start-record-hotkey(int);
+    callback cancel-record-hotkey();
+    callback clear-hotkey(int);
+    callback probe-hotkeys();
+    callback reset-hotkeys();
+    callback suggest-admin-hotkeys();
+    callback browse-save-folder();
+    callback open-save-folder();
+    callback update-filename-preview();
+    callback insert-filename-token(string);
+    callback select-filename-preset(string);
+    callback open-config-file();
+    callback unload-worker-now();
+    callback save-and-apply();
+    callback close-window();
+
+    // Keep standard Slint widgets (LineEdit, ScrollView, AboutSlint) synchronized with Stillpoint's theme
+    init => {
+        Look.dark = dark;
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    changed dark => {
+        Look.dark = dark;
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    background: Look.well;
+
+    VerticalLayout {
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // Left sidebar navigation
+            Rectangle {
+                width: 188px;
+                background: Look.canvas;
+                border-width: 0px;
+
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-bottom: 14px;
+                        spacing: 10px;
+                        alignment: start;
+
+                        // Cohesive mini Stillpoint Optical Aperture brand mark
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                Path {
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    stroke: Look.ink;
+                                    stroke-width: 2px;
+                                    commands: "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15";
+                                }
+                                Rectangle {
+                                    x: 9.5px;
+                                    y: 9.5px;
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 3.5px;
+                                    background: Look.accent;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 1px;
+                            alignment: center;
+                            Text {
+                                text: "Stillpoint";
+                                font-size: 16px;
+                                font-weight: 700;
+                                color: Look.ink;
+                            }
+                            Text {
+                                text: "Capture first";
+                                font-size: 11px;
+                                color: Look.accent;
+                            }
+                        }
+                    }
+
+                    NavItem { label: "General"; active: active-tab == 0; clicked => { active-tab = 0; root.tab-changed(0); } }
+                    NavItem { label: "Capture & Annotate"; active: active-tab == 1; clicked => { active-tab = 1; root.tab-changed(1); } }
+                    NavItem { label: "Recording"; active: active-tab == 6; clicked => { active-tab = 6; root.tab-changed(6); root.probe-hotkeys(); } }
+                    NavItem { label: "Hotkeys"; active: active-tab == 2; clicked => { active-tab = 2; root.tab-changed(2); root.probe-hotkeys(); } }
+                    NavItem { label: "Output"; active: active-tab == 3; clicked => { active-tab = 3; root.tab-changed(3); } }
+
+                    Rectangle { height: 1px; background: Look.line; }
+
+                    NavItem { label: "Advanced"; active: active-tab == 4; clicked => { active-tab = 4; root.tab-changed(4); } }
+                    NavItem { label: "Privacy & About"; active: active-tab == 5; clicked => { active-tab = 5; root.tab-changed(5); } }
+
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+
+            Rectangle { width: 1px; background: Look.line; }
+
+            // Right scrollable content area
+            ScrollView {
+                horizontal-stretch: 1;
+
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+                    alignment: start;
+
+                    // TAB 0: GENERAL
+                    if active-tab == 0 : VerticalLayout {
+                        spacing: 12px;
+                        PageTitle { text: "General"; }
+                        Text {
+                            text: "Everyday appearance, confirmation feedback, and overlay behavior.";
+                            font-size: 12px;
+                            color: Look.dim;
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 8px;
+                                Heading { text: "Theme"; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    ChoiceChip {
+                                        label: "System";
+                                        selected: theme-index == 0;
+
+                                        clicked => {
+                                            theme-index = 0;
+                                            root.theme-changed(0);
+                                            Look.dark = dark;
+                                            Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "Dark";
+                                        selected: theme-index == 1;
+
+                                        clicked => {
+                                            theme-index = 1;
+                                            dark = true;
+                                            Look.dark = true;
+                                            Palette.color-scheme = ColorScheme.dark;
+                                            root.theme-changed(1);
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "Light";
+                                        selected: theme-index == 2;
+
+                                        clicked => {
+                                            theme-index = 2;
+                                            dark = false;
+                                            Look.dark = false;
+                                            Palette.color-scheme = ColorScheme.light;
+                                            root.theme-changed(2);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if setup-kind == 1 : Card {
+                            VerticalLayout {
+                                VerticalLayout {
+                                    padding: 13px;
+                                    spacing: 4px;
+                                    Heading { text: setup-title; }
+                                    Note { text: setup-note; }
+                                }
+                                if setup-button != "" && !setup-done : OptionRow {
+                                    title: "Start menu";
+                                    note: "Shortcuts for Stillpoint, the editor, and Settings.";
+                                    Switch { checked <=> setup-shortcuts; }
+                                }
+                                if setup-button != "" && !setup-done : OptionRow {
+                                    title: "Start with Windows";
+                                    note: "Can be changed later on this page.";
+                                    Switch { checked <=> setup-startup; }
+                                }
+                                if setup-button != "" || setup-result != "" : HorizontalLayout {
+                                    padding: 13px;
+                                    spacing: 12px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: setup-busy ? "Installing. This can take a moment if there are many captures." : setup-result;
+                                        font-size: 12px;
+                                        color: setup-busy ? Look.dim : setup-done ? Look.green : Look.amber;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    if !setup-busy && !setup-done && setup-button != "" : VerticalLayout {
+                                        alignment: center;
+                                        ActionButton { label: setup-button; primary: true; clicked => { root.setup-install(); } }
+                                    }
+                                    if setup-done : VerticalLayout {
+                                        alignment: center;
+                                        ActionButton { label: "Open installed Settings"; primary: true; clicked => { root.setup-open-installed(); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !portable: ToggleRow {
+                            title: "Start Stillpoint when Windows starts";
+                            subtitle: startup-subtitle;
+                            checked <=> start-with-windows;
+
+                        }
+
+                        ToggleRow {
+                            title: "Show capture confirmation";
+                            subtitle: "Display a brief, non-focus-stealing confirmation card in the corner with quick Edit & Folder buttons. Errors are always shown.";
+                            checked <=> show-notifications;
+
+                        }
+
+                        ToggleRow {
+                            title: "Show keyboard shortcut hints";
+                            subtitle: "Display compact key labels (A, R, T, N, X) on toolbar icons, pre-capture bar, and hover tooltips.";
+                            checked <=> show-shortcut-hints;
+
+                        }
+
+                        ToggleRow {
+                            title: "Show pixel magnifier loupe by default";
+                            subtitle: "You can also toggle the 8x magnifier anytime during capture with the M key.";
+                            checked <=> show-magnifier;
+
+                        }
+
+                        if setup-kind == 2 : Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 8px;
+                                Heading { text: setup-title; }
+                                Note { text: setup-note; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    if setup-previous != "" : ActionButton { label: "Go back to " + setup-previous + "…"; clicked => { root.setup-go-back(); } }
+                                    if setup-can-remove : ActionButton { label: "Remove Stillpoint…"; clicked => { root.setup-remove(); } }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 6: RECORDING
+                    if active-tab == 6 : VerticalLayout {
+                        spacing: 12px;
+                        PageTitle { text: "Recording"; }
+                        Note { text: "Screen recordings, without sound unless you switch it on. The size of the finished video is always shown before you start. Recordings are saved in the folder set under Output."; }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 8px;
+                                Heading { text: "Shortcuts"; }
+                                ShortcutRecorderRow {
+                                    label: "Record / Stop";
+                                    shortcut: record-hotkey;
+                                    status-text: record-hk-status;
+                                    status-code: record-hk-state;
+                                    optional: true;
+                                    is-recording: recording-slot == 4;
+                                    change-label: "Change";
+                                    recording-preview: recording-preview;
+
+                                    toggle-record => {
+                                        if recording-slot == 4 { root.cancel-record-hotkey(); } else { root.start-record-hotkey(4); }
+                                    }
+                                    clear-shortcut => { root.clear-hotkey(4); }
+                                }
+                                ShortcutRecorderRow {
+                                    label: "Repeat Area (opt.)";
+                                    shortcut: repeat-recording-hotkey;
+                                    status-text: repeat-recording-hk-status;
+                                    status-code: repeat-recording-hk-state;
+                                    optional: true;
+                                    is-recording: recording-slot == 5;
+                                    change-label: "Change";
+                                    recording-preview: recording-preview;
+
+                                    toggle-record => {
+                                        if recording-slot == 5 { root.cancel-record-hotkey(); } else { root.start-record-hotkey(5); }
+                                    }
+                                    clear-shortcut => { root.clear-hotkey(5); }
+                                }
+                                if recording-hint != "" : Text { text: recording-hint; font-size: 11.5px; color: Look.accent; wrap: word-wrap; }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                OptionRow {
+                                    title: "Quality";
+                                    note: rec-quality == 0 ? "At most 1920 pixels wide. At most about 45 MB per minute."
+                                        : rec-quality == 1 ? "Sharp text in full size. About 60 MB per minute for a Full HD area, 190 MB for a large screen."
+                                        : "Twice the data of Standard, for detailed or fast content.";
+                                    ChoiceChip { label: "Small file"; selected: rec-quality == 0; clicked => { rec-quality = 0; } }
+                                    ChoiceChip { label: "Standard"; selected: rec-quality == 1; clicked => { rec-quality = 1; } }
+                                    ChoiceChip { label: "High"; selected: rec-quality == 2; clicked => { rec-quality = 2; } }
+                                }
+                                OptionRow {
+                                    title: "Pictures per second";
+                                    note: "60 looks smoother, 30 makes smaller files.";
+                                    ChoiceChip { label: "30"; selected: rec-fps == 30; clicked => { rec-fps = 30; } }
+                                    ChoiceChip { label: "60"; selected: rec-fps == 60; clicked => { rec-fps = 60; } }
+                                }
+                                OptionRow {
+                                    title: "Very large areas";
+                                    note: rec-format == 0 ? "H.264 plays everywhere, but only up to 4096 pixels. Larger areas are scaled down; the size is shown before you start."
+                                        : "Recorded as AV1 in full size. Needs a recent player and a graphics card with an AV1 encoder.";
+                                    ChoiceChip { label: "Reduce to fit"; selected: rec-format == 0; clicked => { rec-format = 0; } }
+                                    ChoiceChip { label: "Full size"; selected: rec-format == 1; clicked => { rec-format = 1; } }
+                                }
+                                OptionRow {
+                                    title: "Longest recording";
+                                    note: "Stops and is saved by itself, also when less than 1 GB is left on the drive.";
+                                    last: true;
+                                    ChoiceChip { label: "10 min"; selected: rec-max-minutes == 10; clicked => { rec-max-minutes = 10; } }
+                                    ChoiceChip { label: "30 min"; selected: rec-max-minutes == 30; clicked => { rec-max-minutes = 30; } }
+                                    ChoiceChip { label: "2 h"; selected: rec-max-minutes == 120; clicked => { rec-max-minutes = 120; } }
+                                    ChoiceChip { label: "No limit"; selected: rec-max-minutes == 0; clicked => { rec-max-minutes = 0; } }
+                                }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                OptionRow {
+                                    title: "Show the mouse pointer";
+                                    note: "Include the pointer in the video.";
+                                    Switch { checked <=> rec-pointer; }
+                                }
+                                OptionRow {
+                                    title: "Record what the computer plays";
+                                    note: "Off by default. You can also switch it on for a single recording, next to the Record button.";
+                                    Switch { checked <=> rec-sound; }
+                                }
+                                OptionRow {
+                                    title: "Record the microphone";
+                                    note: "Off by default. While it is on, the controls show its level.";
+                                    Switch { checked <=> rec-microphone; }
+                                }
+                                OptionRow {
+                                    title: "Show a frame around what is recorded";
+                                    note: "Red while recording, amber while paused. It is never in the video.";
+                                    Switch { checked <=> rec-frame; }
+                                }
+                                OptionRow {
+                                    title: "Allow recording with the processor";
+                                    note: "Only if the graphics card cannot. Uses much processor time; at most 1920 pixels and 30 fps.";
+                                    last: true;
+                                    Switch { checked <=> rec-software; }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 1: CAPTURE & ANNOTATE
+                    if active-tab == 1 : VerticalLayout {
+                        spacing: 12px;
+                        PageTitle { text: "Capture & Annotate"; }
+                        Note { text: "Configure Quick Capture behavior, annotation defaults, redaction, and region selection."; }
+
+                        // Configurable Quick Capture behavior (Instant vs Adjustable)
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 8px;
+                                Heading { text: "Quick Capture behavior"; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    ChoiceChip {
+                                        label: "Instant (Default)";
+                                        selected: quick-behavior-index == 0;
+
+                                        clicked => { quick-behavior-index = 0; }
+                                    }
+                                    ChoiceChip {
+                                        label: "Adjustable";
+                                        selected: quick-behavior-index == 1;
+
+                                        clicked => { quick-behavior-index = 1; }
+                                    }
+                                }
+                                Text {
+                                    text: quick-behavior-index == 0
+                                        ? "Instant: clicking a window or releasing a region drag captures immediately with zero confirmation UI."
+                                        : "Adjustable: lets you move, resize, or nudge the selection frame with compact confirmation controls — without showing the full annotation toolbar.";
+                                    font-size: 11px;
+                                    color: Look.dim;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 10px;
+                                Heading { text: "Default annotation ink"; }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: start;
+                                    for swatch in [
+                                        { hex: "#EF4444", col: #ef4444 },
+                                        { hex: "#38BDF8", col: #38bdf8 },
+                                        { hex: "#F59E0B", col: #f59e0b },
+                                        { hex: "#22C55E", col: #22c55e },
+                                        { hex: "#F8FAFC", col: #f8fafc },
+                                    ] : Rectangle {
+                                        width: 28px;
+                                        height: 28px;
+                                        border-radius: 14px;
+                                        background: swatch.col;
+                                        border-width: default-color-hex == swatch.hex ? 2.5px : 1px;
+                                        border-color: default-color-hex == swatch.hex ? #38bdf8 : #64748b;
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { default-color-hex = swatch.hex; }
+                                        }
+                                    }
+                                }
+
+                                Heading { text: "Default contextual annotation sizes"; }
+                                SizeStepperRow {
+                                    label: "Stroke width";
+                                    value: default-stroke-px;
+                                    min-val: 1;
+                                    max-val: 24;
+                                    step-val: 1;
+                                    preview-color: Look.accent;
+                                    show-bar: true;
+
+                                    value-changed(v) => { default-stroke-px = v; }
+                                }
+                                SizeStepperRow {
+                                    label: "Text font size";
+                                    value: default-font-px;
+                                    min-val: 12;
+                                    max-val: 64;
+                                    step-val: 2;
+                                    preview-color: Look.ink;
+                                    show-bar: false;
+
+                                    value-changed(v) => { default-font-px = v; }
+                                }
+                                SizeStepperRow {
+                                    label: "Highlighter width";
+                                    value: default-highlight-px;
+                                    min-val: 8;
+                                    max-val: 48;
+                                    step-val: 2;
+                                    preview-color: #f59e0b;
+                                    show-bar: true;
+
+                                    value-changed(v) => { default-highlight-px = v; }
+                                }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 8px;
+                                Heading { text: "Default redaction mode"; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    ChoiceChip { label: "Opaque Fill (Irreversible)"; selected: default-redaction-mode != "blur"; clicked => { default-redaction-mode = "opaque"; } }
+                                    ChoiceChip { label: "Visual Blur (Not Secure)"; selected: default-redaction-mode == "blur"; clicked => { default-redaction-mode = "blur"; } }
+                                }
+                                Text {
+                                    text: "Opaque redaction permanently overwrites underlying pixels in flattened PNG, JPEG, BMP, and clipboard output.";
+                                    font-size: 11px;
+                                    color: Look.dim;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        Card {
+                            HorizontalLayout {
+                                padding: 13px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Heading { text: "Region drag threshold (DIP)"; }
+                                    Text {
+                                        text: "Clicks shorter than this snap to the hovered window; longer drags select a custom region.";
+                                        font-size: 11px;
+                                        color: Look.dim;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    LineEdit {
+                                        width: 72px;
+                                        text <=> drag-threshold-dip;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 2: HOTKEYS (Interactive Keyboard Shortcut Recording)
+                    if active-tab == 2 : VerticalLayout {
+                        spacing: 12px;
+                        PageTitle { text: "Hotkeys"; }
+                        Note { text: "Click any shortcut below and press your desired key combination. Stillpoint pauses capture triggers while recording and distinguishes its own bindings from external conflicts."; }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 11px;
+
+                                ShortcutRecorderRow {
+                                    label: "Quick Capture";
+                                    shortcut: quick-hotkey;
+                                    status-text: quick-hk-status;
+                                    status-code: quick-hk-state;
+                                    optional: false;
+                                    is-recording: recording-slot == 0;
+                                    recording-preview: recording-preview;
+
+                                    toggle-record => {
+                                        if recording-slot == 0 {
+                                            root.cancel-record-hotkey();
+                                        } else {
+                                            root.start-record-hotkey(0);
+                                        }
+                                    }
+                                }
+
+                                ShortcutRecorderRow {
+                                    label: "Annotated Capture";
+                                    shortcut: annotate-hotkey;
+                                    status-text: annotate-hk-status;
+                                    status-code: annotate-hk-state;
+                                    optional: false;
+                                    is-recording: recording-slot == 1;
+                                    recording-preview: recording-preview;
+
+                                    toggle-record => {
+                                        if recording-slot == 1 {
+                                            root.cancel-record-hotkey();
+                                        } else {
+                                            root.start-record-hotkey(1);
+                                        }
+                                    }
+                                }
+
+                                ShortcutRecorderRow {
+                                    label: "Active Window (opt.)";
+                                    shortcut: active-window-hotkey;
+                                    status-text: active-win-hk-status;
+                                    status-code: active-win-hk-state;
+                                    optional: true;
+                                    is-recording: recording-slot == 2;
+                                    recording-preview: recording-preview;
+
+                                    toggle-record => {
+                                        if recording-slot == 2 {
+                                            root.cancel-record-hotkey();
+                                        } else {
+                                            root.start-record-hotkey(2);
+                                        }
+                                    }
+                                    clear-shortcut => { root.clear-hotkey(2); }
+                                }
+
+                                ShortcutRecorderRow {
+                                    label: "Repeat Region (opt.)";
+                                    shortcut: repeat-region-hotkey;
+                                    status-text: repeat-hk-status;
+                                    status-code: repeat-hk-state;
+                                    optional: true;
+                                    is-recording: recording-slot == 3;
+                                    recording-preview: recording-preview;
+
+                                    toggle-record => {
+                                        if recording-slot == 3 {
+                                            root.cancel-record-hotkey();
+                                        } else {
+                                            root.start-record-hotkey(3);
+                                        }
+                                    }
+                                    clear-shortcut => { root.clear-hotkey(3); }
+                                }
+
+                                Text {
+                                    text: "Second shortcuts for administrator windows (optional)";
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    color: Look.ink;
+                                }
+                                Text {
+                                    text: "While a program running as administrator is in front, Windows withholds shortcuts without Ctrl or Alt, such as PrintScreen. A shortcut set here does the same as the one above and works there too. Nothing is registered unless you set it.";
+                                    font-size: 11.5px;
+                                    color: Look.dim;
+                                    wrap: word-wrap;
+                                }
+
+                                ShortcutRecorderRow {
+                                    label: "Quick Capture";
+                                    shortcut: quick-admin-hotkey;
+                                    status-text: quick-admin-hk-status;
+                                    status-code: quick-admin-hk-state;
+                                    optional: true;
+                                    is-recording: recording-slot == 6;
+                                    recording-preview: recording-preview;
+
+                                    toggle-record => {
+                                        if recording-slot == 6 { root.cancel-record-hotkey(); } else { root.start-record-hotkey(6); }
+                                    }
+                                    clear-shortcut => { root.clear-hotkey(6); }
+                                }
+
+                                ShortcutRecorderRow {
+                                    label: "Annotated Capture";
+                                    shortcut: annotate-admin-hotkey;
+                                    status-text: annotate-admin-hk-status;
+                                    status-code: annotate-admin-hk-state;
+                                    optional: true;
+                                    is-recording: recording-slot == 7;
+                                    recording-preview: recording-preview;
+
+                                    toggle-record => {
+                                        if recording-slot == 7 { root.cancel-record-hotkey(); } else { root.start-record-hotkey(7); }
+                                    }
+                                    clear-shortcut => { root.clear-hotkey(7); }
+                                }
+
+                                if recording-hint != "" : Rectangle {
+                                    border-radius: 6px;
+                                    background: Look.on;
+                                    border-width: 1px;
+                                    border-color: Look.accent;
+                                    HorizontalLayout {
+                                        padding: 9px;
+                                        Text {
+                                            text: recording-hint;
+                                            font-size: 11.5px;
+                                            color: Look.accent;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    ActionButton { label: "Check Availability"; clicked => { root.probe-hotkeys(); } }
+                                    ActionButton { label: "Reset Defaults"; clicked => { root.reset-hotkeys(); } }
+                                    ActionButton { label: "Suggest Second Shortcuts"; clicked => { root.suggest-admin-hotkeys(); } }
+                                }
+
+                                Text {
+                                    text: hotkey-diagnostics;
+                                    font-size: 11.5px;
+                                    color: Look.dim;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 3: OUTPUT
+                    if active-tab == 3 : VerticalLayout {
+                        spacing: 12px;
+                        PageTitle { text: "Output"; }
+                        Note { text: "Control clipboard copy and optional local saving. OneDrive/cloud folders are never chosen automatically."; }
+
+                        ToggleRow {
+                            title: "Copy captures to clipboard";
+                            subtitle: "Writes both lossless PNG and 32-bit DIB formats for broad Windows app compatibility.";
+                            checked <=> clipboard-enabled;
+
+                        }
+
+                        ToggleRow {
+                            title: "Auto-save PNG locally";
+                            subtitle: "Saves collision-safe, metadata-free PNG files with readable timestamps to your local folder.";
+                            checked <=> auto-save-enabled;
+
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 10px;
+
+                                Heading { text: "Local Save Folder"; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    LineEdit { horizontal-stretch: 1; text <=> save-directory; placeholder-text: "Choose a local folder when auto-save is enabled"; }
+                                    ActionButton { label: "Browse..."; clicked => { root.browse-save-folder(); } }
+                                    ActionButton { label: "Open"; clicked => { root.open-save-folder(); } }
+                                }
+
+                                Heading { text: "Filename Prefix ({prefix})"; }
+                                LineEdit {
+                                    width: 240px;
+                                    text <=> filename-prefix;
+                                    placeholder-text: "Stillpoint";
+                                    edited => { root.update-filename-preview(); }
+                                }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 10px;
+
+                                Heading { text: "Filename Pattern & Presets"; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    ChoiceChip {
+                                        label: "Standard";
+                                        selected: filename-pattern == "{prefix}_{date}_{time}";
+
+                                        clicked => { root.select-filename-preset("{prefix}_{date}_{time}"); }
+                                    }
+                                    ChoiceChip {
+                                        label: "Compact";
+                                        selected: filename-pattern == "{date}_{time}";
+
+                                        clicked => { root.select-filename-preset("{date}_{time}"); }
+                                    }
+                                    ChoiceChip {
+                                        label: "Resolution";
+                                        selected: filename-pattern == "{prefix}_{date}_{time}_{width}x{height}";
+
+                                        clicked => { root.select-filename-preset("{prefix}_{date}_{time}_{width}x{height}"); }
+                                    }
+                                    ChoiceChip {
+                                        label: "App & Time";
+                                        selected: filename-pattern == "{process_name}_{date}_{time}";
+
+                                        clicked => { root.select-filename-preset("{process_name}_{date}_{time}"); }
+                                    }
+                                    ChoiceChip {
+                                        label: "App & Window";
+                                        selected: filename-pattern == "{date}_{process_name}_{window_title}";
+
+                                        clicked => { root.select-filename-preset("{date}_{process_name}_{window_title}"); }
+                                    }
+                                }
+
+                                LineEdit {
+                                    text <=> filename-pattern;
+                                    placeholder-text: "{prefix}_{date}_{time}";
+                                    edited => { root.update-filename-preview(); }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    alignment: start;
+                                    TokenChip { label: "+{prefix}"; clicked => { root.insert-filename-token("{prefix}"); } }
+                                    TokenChip { label: "+{date}"; clicked => { root.insert-filename-token("{date}"); } }
+                                    TokenChip { label: "+{time}"; clicked => { root.insert-filename-token("{time}"); } }
+                                    TokenChip { label: "+{width}x{height}"; clicked => { root.insert-filename-token("{width}x{height}"); } }
+                                    TokenChip { label: "+{mode}"; clicked => { root.insert-filename-token("{mode}"); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    alignment: start;
+                                    TokenChip { label: "+{process_name}"; clicked => { root.insert-filename-token("{process_name}"); } }
+                                    TokenChip { label: "+{window_title}"; clicked => { root.insert-filename-token("{window_title}"); } }
+                                    TokenChip { label: "+{counter}"; clicked => { root.insert-filename-token("{counter}"); } }
+                                }
+
+                                Rectangle {
+                                    border-radius: 6px;
+                                    background: Look.well;
+                                    border-width: 1px;
+                                    border-color: Look.line;
+                                    VerticalLayout {
+                                        padding: 9px;
+                                        spacing: 4px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                text: "Live preview:";
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: Look.dim;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: filename-preview;
+                                                font-family: "Cascadia Mono";
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                color: Look.accent;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        if filename-uses-window-meta : HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                text: "Fallback (region/no window):";
+                                                font-size: 11px;
+                                                color: Look.dim;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: filename-fallback-preview;
+                                                font-family: "Cascadia Mono";
+                                                font-size: 11px;
+                                                color: Look.ink;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if filename-uses-window-meta : Text {
+                                    text: "Privacy note: This pattern includes active app/window metadata in saved filenames. Illegal characters and Windows device names are sanitized automatically, and window titles are never logged or transmitted.";
+                                    font-size: 11px;
+                                    color: Look.amber;
+                                    wrap: word-wrap;
+                                }
+                                if !filename-uses-window-meta : Text {
+                                    text: "Privacy-safe pattern: zero window titles or process names are read from Windows. Collisions automatically append -2, -3, etc.";
+                                    font-size: 11px;
+                                    color: Look.dim;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 4: ADVANCED
+                    if active-tab == 4 : VerticalLayout {
+                        spacing: 12px;
+                        PageTitle { text: "Advanced"; }
+                        Text {
+                            text: "Capture worker retention, memory management, and configuration file access.";
+                            font-size: 12px;
+                            color: Look.dim;
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 10px;
+                                Heading { text: "On-Demand Capture Worker"; }
+                                Text {
+                                    text: worker-diag-summary;
+                                    font-size: 11.5px;
+                                    color: Look.dim;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text { text: "Idle unload timeout (s):"; font-size: 12.5px; color: Look.ink; vertical-alignment: center; }
+                                    LineEdit { width: 72px; text <=> worker-timeout-secs; }
+                                    ChoiceChip { label: "0s"; selected: worker-timeout-secs == "0"; clicked => { worker-timeout-secs = "0"; } }
+                                    ChoiceChip { label: "60s"; selected: worker-timeout-secs == "60"; clicked => { worker-timeout-secs = "60"; } }
+                                    ChoiceChip { label: "180s"; selected: worker-timeout-secs == "180"; clicked => { worker-timeout-secs = "180"; } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    ActionButton { label: "Unload Capture Worker Now"; clicked => { root.unload-worker-now(); } }
+                                }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 8px;
+                                Heading { text: "Configuration File"; }
+                                Text {
+                                    text: config-path-display;
+                                    font-size: 11px;
+                                    color: Look.dim;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    ActionButton { label: "Open config.toml"; clicked => { root.open-config-file(); } }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 5: PRIVACY & ABOUT (Includes AboutSlint per Royalty-Free License v2.0)
+                    if active-tab == 5 : VerticalLayout {
+                        spacing: 12px;
+                        PageTitle { text: "Privacy & About"; }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 6px;
+                                Text {
+                                    text: "Privacy and security";
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: Look.accent;
+                                }
+                                Text {
+                                    text: "• No telemetry, no account, and no network code in the program.\n• Runs with the rights of a normal Windows user. It cannot capture what Windows protects, such as the sign-in screen and protected videos.\n• No keyboard monitoring: Windows reports only the shortcuts set under Hotkeys.\n• Window titles, clipboard contents, and pictures are never written to a log. Titles and program names are read only if you use {window_title} or {process_name} in file names.\n• Hide with Solid replaces the pixels before a picture is saved, and a crop leaves nothing of the rest in the new file. Blur is only for looks and can sometimes be reversed.\n• Save writes a new file. The original stays, with everything in it, until you replace or delete it.";
+                                    font-size: 12px;
+                                    color: Look.ink;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Stillpoint — Windows Screenshot Utility " + app-version-display;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: Look.ink;
+                                }
+                                Text {
+                                    text: app-build-details;
+                                    font-size: 11px;
+                                    color: Look.accent;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "Executable: " + app-exe-path;
+                                    font-size: 10.5px;
+                                    color: Look.dim;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "Copyright (c) 2026 Bravecone. Open source under the MIT licence; the text is in LICENSE.txt, the libraries are in THIRD-PARTY-NOTICES.txt. This window is built with Slint, under the Slint Royalty-free License 2.0.";
+                                    font-size: 11.5px;
+                                    color: Look.dim;
+                                    wrap: word-wrap;
+                                }
+                                AboutSlint {
+                                    preferred-height: 96px;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom footer bar
+        Rectangle { height: 1px; background: Look.line; }
+        Rectangle {
+            height: 54px;
+            background: Look.canvas;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 11px;
+                padding-bottom: 11px;
+                spacing: 10px;
+                alignment: end;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: save-banner;
+                    font-size: 12px;
+                    color: Look.accent;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                ActionButton {
+                    label: "Close";
+
+                    clicked => { root.close-window(); }
+                }
+                ActionButton {
+                    label: "Save & Apply";
+                    primary: true;
+
+                    clicked => { root.save-and-apply(); }
+                }
+            }
+        }
+    }
+}
