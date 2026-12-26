@@ -6,8 +6,6 @@
 //! - High-quality Direct2D/DirectWrite offscreen export with guaranteed CPU
 //!   opaque-redaction post-pass
 
-use std::ffi::c_void;
-use std::ptr::copy_nonoverlapping;
 
 use stillpoint_annotate::{
     AnnotationDocument, AnnotationItem, AnnotationShape, ColorRgba, ContextualSizeSpec, PointF,
@@ -17,7 +15,7 @@ use stillpoint_annotate::{
 use stillpoint_output::BgraImage;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
@@ -28,7 +26,6 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1CreateFactory, ID2D1DeviceContext,
     ID2D1Factory, ID2D1Factory1, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
@@ -187,6 +184,15 @@ pub enum IconKind {
     Cut,
     /// A stretch between two ends.
     Keep,
+    Window,
+    Monitor,
+    Monitors,
+    /// An area, and a line that moves through it.
+    Scrolling,
+    Region,
+    Timer,
+    Camcorder,
+    Picture,
 }
 
 /// Renders a sleek, visually intuitive contextual size slider track with active fill,
@@ -580,14 +586,18 @@ pub fn draw_annotation_d2d(
 ///    obliterating lower-Z annotations with zero anti-aliased fringe while allowing
 ///    higher-Z callouts placed on top of the solid fill to remain visible.
 pub fn flatten_annotations_high_quality(base: &BgraImage, doc: &AnnotationDocument) -> BgraImage {
-    if doc.is_empty() {
-        return base.clone();
-    }
-    match render_annotations_d2d_offscreen(base, doc) {
-        Ok(out) => out,
-        Err(_) => flatten_annotations(base, doc),
-    }
+    flatten_onto(base.clone(), doc).unwrap_or_else(|_| flatten_annotations(base, doc))
 }
+
+/// The same without another copy of the picture. After an error, nothing of it is left.
+pub(crate) fn flatten_onto(base: BgraImage, doc: &AnnotationDocument) -> Result<BgraImage, String> {
+    if doc.is_empty() { Ok(base) } else { render_annotations_d2d_offscreen(base, doc, MOST_AT_ONCE) }
+}
+
+/// Direct3D 11 has no larger textures. What is larger is drawn in parts.
+const MOST_AT_ONCE: u32 = 16_384;
+/// Size of such a part in the direction that is too long.
+const PART: u32 = 4096;
 
 /// Draws all marks in their order onto the current target, at full size. The caller has already
 /// painted over what is hidden with Solid and has computed Blur.
@@ -601,6 +611,8 @@ pub(crate) unsafe fn draw_marks(
     round_stroke: Option<&ID2D1StrokeStyle>,
     doc: &AnnotationDocument,
     (w, h): (u32, u32),
+    // What is at the upper left corner of the target
+    (left, top): (f32, f32),
 ) {
     unsafe {
         for item in doc.items() {
@@ -624,10 +636,10 @@ pub(crate) unsafe fn draw_marks(
                 ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
                 if let Ok(rb) = ctx.CreateSolidColorBrush(&color_to_d2d(item.color), None) {
                     let snapped = D2D_RECT_F {
-                        left: rect.left.floor().clamp(0.0, w as f32),
-                        top: rect.top.floor().clamp(0.0, h as f32),
-                        right: rect.right.ceil().clamp(0.0, w as f32),
-                        bottom: rect.bottom.ceil().clamp(0.0, h as f32),
+                        left: rect.left.floor().clamp(0.0, w as f32) - left,
+                        top: rect.top.floor().clamp(0.0, h as f32) - top,
+                        right: rect.right.ceil().clamp(0.0, w as f32) - left,
+                        bottom: rect.bottom.ceil().clamp(0.0, h as f32) - top,
                     };
                     ctx.FillRectangle(&snapped, &rb);
                 }
@@ -639,8 +651,8 @@ pub(crate) unsafe fn draw_marks(
                 ctx,
                 dwrite,
                 item,
-                0.0,
-                0.0,
+                -left,
+                -top,
                 1.0,
                 round_stroke,
                 false,
@@ -652,12 +664,12 @@ pub(crate) unsafe fn draw_marks(
 }
 
 fn render_annotations_d2d_offscreen(
-    base: &BgraImage,
+    mut prepared: BgraImage,
     doc: &AnnotationDocument,
+    most: u32,
 ) -> Result<BgraImage, String> {
     // 1. Security pre-pass: physically destroy all original pixels under any Opaque
     //    redaction BEFORE GPU compositing, and apply custom-radius visual blurs on CPU.
-    let mut prepared = base.clone();
     purge_base_under_opaque_redactions(&mut prepared, doc);
     for item in doc.items() {
         if let AnnotationShape::Redact {
@@ -674,14 +686,15 @@ fn render_annotations_d2d_offscreen(
         }
     }
 
-    let w = prepared.width;
-    let h = prepared.height;
+    let (all_w, all_h) = (prepared.width, prepared.height);
+    // The first part is as large as any.
+    let (w, h) = (if all_w > most { PART.min(most) } else { all_w }, if all_h > most { PART.min(most) } else { all_h });
     let mut device: Option<ID3D11Device> = None;
     let mut context: Option<ID3D11DeviceContext> = None;
     unsafe {
         D3D11CreateDevice(
             None,
-            D3D_DRIVER_TYPE_HARDWARE,
+            crate::driver_type(),
             HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             None,
@@ -766,40 +779,9 @@ fn render_annotations_d2d_offscreen(
         ..Default::default()
     };
     let base_bmp = unsafe {
-        ctx.CreateBitmap(
-            D2D_SIZE_U {
-                width: w,
-                height: h,
-            },
-            Some(prepared.bgra.as_ptr() as *const c_void),
-            w * 4,
-            &src_props,
-        )
-        .map_err(|e| format!("CreateBitmap(base): {e}"))?
+        ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &src_props)
+            .map_err(|e| format!("CreateBitmap(base): {e}"))?
     };
-
-    unsafe {
-        ctx.SetDpi(96.0, 96.0);
-        ctx.SetTarget(&target_bmp);
-        ctx.BeginDraw();
-        let full = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: w as f32,
-            bottom: h as f32,
-        };
-        ctx.DrawBitmap(
-            &base_bmp,
-            Some(&full),
-            1.0,
-            D2D1_INTERPOLATION_MODE_LINEAR,
-            Some(&full),
-            None,
-        );
-        draw_marks(&d2d_factory, &ctx, &dwrite, round_stroke.as_ref(), doc, (w, h));
-        ctx.EndDraw(None, None)
-            .map_err(|e| format!("EndDraw(export): {e}"))?;
-    }
 
     // Read back rendered BGRA pixels via staging texture
     let staging_desc = D3D11_TEXTURE2D_DESC {
@@ -824,34 +806,39 @@ fn render_annotations_d2d_offscreen(
             .map_err(|e| format!("CreateTexture2D(staging): {e}"))?;
     }
     let staging = staging.ok_or("No staging texture")?;
-    unsafe {
-        context.CopyResource(&staging, &rt_tex);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        context
-            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-            .map_err(|e| format!("Map(staging): {e}"))?;
-        let row_bytes = (w as usize) * 4;
-        let mut out_bgra = vec![0u8; row_bytes * (h as usize)];
-        let src = mapped.pData as *const u8;
-        let pitch = mapped.RowPitch as usize;
-        for y in 0..(h as usize) {
-            copy_nonoverlapping(
-                src.add(y * pitch),
-                out_bgra.as_mut_ptr().add(y * row_bytes),
-                row_bytes,
-            );
+    let stride = all_w as usize * 4;
+    // Each part comes back to where it was taken from, so no second picture is needed.
+    for top in (0..all_h).step_by(h as usize) {
+        for left in (0..all_w).step_by(w as usize) {
+            let (pw, ph) = (w.min(all_w - left), h.min(all_h - top));
+            let start = top as usize * stride + left as usize * 4;
+            let area = D2D_RECT_F { left: 0.0, top: 0.0, right: pw as f32, bottom: ph as f32 };
+            unsafe {
+                base_bmp
+                    .CopyFromMemory(Some(&D2D_RECT_U { left: 0, top: 0, right: pw, bottom: ph }), prepared.bgra[start..].as_ptr().cast(), stride as u32)
+                    .map_err(|e| format!("CopyFromMemory: {e}"))?;
+                ctx.SetDpi(96.0, 96.0);
+                ctx.SetTarget(&target_bmp);
+                ctx.BeginDraw();
+                ctx.DrawBitmap(&base_bmp, Some(&area), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, Some(&area), None);
+                draw_marks(&d2d_factory, &ctx, &dwrite, round_stroke.as_ref(), doc, (all_w, all_h), (left as f32, top as f32));
+                ctx.EndDraw(None, None).map_err(|e| format!("EndDraw(export): {e}"))?;
+                context.CopyResource(&staging, &rt_tex);
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                context
+                    .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .map_err(|e| format!("Map(staging): {e}"))?;
+                let (src, pitch, bytes) = (mapped.pData as *const u8, mapped.RowPitch as usize, pw as usize * 4);
+                for (y, row) in prepared.bgra[start..].chunks_mut(stride).take(ph as usize).enumerate() {
+                    row[..bytes].copy_from_slice(std::slice::from_raw_parts(src.add(y * pitch), bytes));
+                    // Ensure alpha = 255 for opaque output
+                    row[..bytes].iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
+                }
+                context.Unmap(&staging, 0);
+            }
         }
-        context.Unmap(&staging, 0);
-        // Ensure alpha = 255 for opaque output
-        for px in out_bgra.chunks_exact_mut(4) {
-            px[3] = 255;
-        }
-        Ok(BgraImage {
-            width: w,
-            height: h,
-            bgra: out_bgra,
-        })
     }
+    Ok(prepared)
 }
 
 pub fn create_ui_text_format(
@@ -883,5 +870,52 @@ pub fn create_ui_text_format(
         });
         let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         Some(fmt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stillpoint_annotate::{INK_PALETTE, PointF, REDACT_SWATCHES, RectF};
+
+    #[test]
+    fn an_export_in_parts_is_the_same_as_all_at_once() {
+        let (w, h) = (900u32, 1300u32);
+        let base = BgraImage { width: w, height: h, bgra: (0..w * h).flat_map(|i| [i as u8, (i >> 8) as u8, (i * 7) as u8, 255]).collect() };
+        let mut doc = AnnotationDocument::new();
+        let everywhere = RectF::normalized(40.3, 30.7, 860.2, 1270.5);
+        let (from, to) = (PointF::new(30.0, 40.0), PointF::new(850.0, 1260.0));
+        for shape in [
+            AnnotationShape::Redact { rect: RectF::normalized(200.0, 100.0, 420.0, 900.0), mode: RedactMode::VisualBlur },
+            AnnotationShape::Rect { rect: everywhere, filled: false },
+            AnnotationShape::Ellipse { rect: everywhere },
+            AnnotationShape::Arrow { start: from, end: to },
+            AnnotationShape::Line { start: to, end: from },
+            AnnotationShape::Redact { rect: RectF::normalized(300.5, 380.5, 600.5, 790.5), mode: RedactMode::Opaque },
+            AnnotationShape::Step { center: PointF::new(512.0, 768.0), number: 7, radius_px: 40.0 },
+        ] {
+            let colour = if matches!(shape, AnnotationShape::Redact { .. }) { REDACT_SWATCHES[0] } else { INK_PALETTE[0] };
+            doc.add_item(colour, 9.0, shape);
+        }
+        let mut device = None;
+        unsafe { D3D11CreateDevice(None, crate::driver_type(), HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None) }.unwrap();
+        let device = device.unwrap();
+        let once = render_annotations_d2d_offscreen(base.clone(), &doc, MOST_AT_ONCE).unwrap();
+        assert!(once.bgra != base.bgra);
+        for most in [256, 1000] {
+            let parts = render_annotations_d2d_offscreen(base.clone(), &doc, most).unwrap();
+            let apart = |i: usize| (i * 4..i * 4 + 4).map(|c| once.bgra[c].abs_diff(parts.bgra[c])).max().unwrap();
+            let differ: Vec<_> = (0..(w * h) as usize).filter(|i| apart(*i) > 2).map(|i| (i as u32 % w, i as u32 / w, apart(i))).collect();
+            if !crate::is_software(&device) {
+                assert!(differ.is_empty(), "parts of {most}: {differ:?}");
+                continue;
+            }
+            // The software renderer places the flattest pixels of a curve a little differently in
+            // every drawing. These are very few and pale, and never where two parts meet.
+            let drawn = (0..(w * h) as usize).filter(|i| once.bgra[i * 4..i * 4 + 4] != base.bgra[i * 4..i * 4 + 4]).count();
+            assert!(differ.len() * 1000 <= drawn && differ.iter().all(|d| d.2 <= 40), "parts of {most}: {} of {drawn}: {differ:?}", differ.len());
+            let meets = |at: u32, all: u32| all > most && (at + 2) % most < 4;
+            assert!(!differ.iter().any(|d| meets(d.0, w) || meets(d.1, h)), "parts of {most}, where they meet: {differ:?}");
+        }
     }
 }

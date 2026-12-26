@@ -205,6 +205,39 @@ fn layers(icon: IconKind) -> Layers {
             (Line, "M8.7 8.2 L20 17.5 M8.7 15.8 L20 6.5"),
         ],
         IconKind::Keep => &[(Soft, "M7.5 7 H16.5 V17 H7.5 Z"), (Line, "M4 5 V19 M20 5 V19")],
+        IconKind::Window => &[
+            (Line, "M5.5 4.5 H18.5 A2 2 0 0 1 20.5 6.5 V17.5 A2 2 0 0 1 18.5 19.5 H5.5 A2 2 0 0 1 3.5 17.5 V6.5 A2 2 0 0 1 5.5 4.5 Z"),
+            (Line, "M3.5 9 H20.5"),
+        ],
+        IconKind::Monitor => &[
+            (Line, "M5 4 H19 A2 2 0 0 1 21 6 V14 A2 2 0 0 1 19 16 H5 A2 2 0 0 1 3 14 V6 A2 2 0 0 1 5 4 Z"),
+            (Line, "M12 16 V20 M8 20 H16"),
+        ],
+        IconKind::Monitors => &[
+            (Line, "M4.5 4.5 H14.5 A1.5 1.5 0 0 1 16 6 V13 A1.5 1.5 0 0 1 14.5 14.5 H4.5 A1.5 1.5 0 0 1 3 13 V6 A1.5 1.5 0 0 1 4.5 4.5 Z"),
+            (Line, "M19.5 9.5 A1.5 1.5 0 0 1 21 11 V18 A1.5 1.5 0 0 1 19.5 19.5 H9.5 A1.5 1.5 0 0 1 8 18"),
+        ],
+        IconKind::Scrolling => &[
+            (Line, "M4 8 V6 A2 2 0 0 1 6 4 H8 M16 4 H18 A2 2 0 0 1 20 6 V8 M20 16 V18 A2 2 0 0 1 18 20 H16 M8 20 H6 A2 2 0 0 1 4 18 V16"),
+            (Line, "M3 12 H21"),
+        ],
+        IconKind::Region => &[(
+            Line,
+            "M4 8.5 V6 A2 2 0 0 1 6 4 H8.5 M15.5 4 H18 A2 2 0 0 1 20 6 V8.5 M20 15.5 V18 A2 2 0 0 1 18 20 H15.5 M8.5 20 H6 A2 2 0 0 1 4 18 V15.5",
+        )],
+        IconKind::Timer => &[
+            (Line, "M4.5 13.5 A7.5 7.5 0 0 1 19.5 13.5 A7.5 7.5 0 0 1 4.5 13.5 Z"),
+            (Line, "M12 13.5 V9.5 M9.5 3 H14.5"),
+        ],
+        IconKind::Camcorder => &[
+            (Line, "M4.5 6.5 H13 A2 2 0 0 1 15 8.5 V15.5 A2 2 0 0 1 13 17.5 H4.5 A2 2 0 0 1 2.5 15.5 V8.5 A2 2 0 0 1 4.5 6.5 Z"),
+            (Line, "M15 10.8 L21 7.5 V16.5 L15 13.2"),
+        ],
+        IconKind::Picture => &[
+            (Line, "M5.5 4 H18.5 A2 2 0 0 1 20.5 6 V18 A2 2 0 0 1 18.5 20 H5.5 A2 2 0 0 1 3.5 18 V6 A2 2 0 0 1 5.5 4 Z"),
+            (Line, "M4 17 L9 12 L13 16 L15.5 13.5 L20 18"),
+            (Solid, "M13.8 8.8 A1.5 1.5 0 0 1 16.8 8.8 A1.5 1.5 0 0 1 13.8 8.8 Z"),
+        ],
     }
 }
 
@@ -453,7 +486,7 @@ pub fn draw_icon_software(icon: IconKind, size: i32, mut put: impl FnMut(i32, i3
 mod tests {
     use super::*;
 
-    const ALL: [IconKind; 43] = [
+    const ALL: [IconKind; 51] = [
         IconKind::Tool(ToolKind::Select),
         IconKind::Tool(ToolKind::Crop),
         IconKind::Tool(ToolKind::Arrow),
@@ -497,6 +530,14 @@ mod tests {
         IconKind::Film,
         IconKind::Cut,
         IconKind::Keep,
+        IconKind::Window,
+        IconKind::Monitor,
+        IconKind::Monitors,
+        IconKind::Scrolling,
+        IconKind::Region,
+        IconKind::Timer,
+        IconKind::Camcorder,
+        IconKind::Picture,
     ];
 
     #[test]

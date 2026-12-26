@@ -20,7 +20,11 @@ mod input;
 mod logic;
 mod render;
 mod saving;
+mod scroll;
 mod still;
+mod tiles;
+#[cfg(test)]
+mod long_test;
 mod selftest;
 mod viewfinder;
 mod window;
@@ -45,7 +49,7 @@ use std::path::{Path, PathBuf};
 use stillpoint_annotate::{
     AnnotationDocument, AnnotationItem, AnnotationShape, ColorRgba, ContextualSizeSpec, HandleKind,
     INK_PALETTE, PointF, REDACT_SWATCHES, RectF, RedactMode, Span, ToolKind, ToolSizing, ZOrderAction,
-    hit_test_rect_perimeter, resize_rect_from_origin, snap_45_deg,
+    flatten_annotations, hit_test_rect_perimeter, resize_rect_from_origin, snap_45_deg,
 };
 use stillpoint_core::{
     DEFAULT_FILENAME_PATTERN, FilenameContext, Point, Rect,
@@ -54,7 +58,7 @@ use stillpoint_core::{
 use stillpoint_output::{
     BgraImage, audit_bmp_no_trailing, audit_jpeg_no_trailing_or_exif,
     audit_png_no_trailing_or_metadata, current_local_timestamp, suggest_edited_copy_path,
-    write_image_to_clipboard,
+    copy_image_to_clipboard,
 };
 use stillpoint_windows::{
     apply_embedded_window_icons, apply_window_dark_titlebar, on_private_desktop, confirm_overwrite_original_dialog, confirm_unsaved_edits_dialog,
@@ -65,14 +69,13 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_INTERPOLATION_MODE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1,
     ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
@@ -97,7 +100,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
-    VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VIRTUAL_KEY, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -120,7 +123,7 @@ use windows_numerics::Vector2;
 use crate::icons::draw_icon;
 use crate::d2d_draw::{
     IconKind, color_to_d2d, create_round_stroke_style, create_ui_text_format, draw_annotation_d2d,
-    draw_contextual_size_slider, flatten_annotations_high_quality, rgba_f,
+    draw_contextual_size_slider, flatten_annotations_high_quality, flatten_onto, rgba_f,
 };
 
 const EDITOR_CLASS: PCWSTR = w!("StillpointImageEditorClass");
@@ -317,6 +320,9 @@ enum CanvasDrag {
         last_x: i32,
         last_y: i32,
     },
+    ScrollBar {
+        last_y: i32,
+    },
     DragSizeSlider {
         track_rect: Rect,
         pushed_undo: bool,
@@ -378,7 +384,7 @@ enum Content {
 
 /// State before a crop, restored by Undo.
 struct CropUndo {
-    image: BgraImage,
+    rest: scroll::Rest,
     doc: AnnotationDocument,
     rect: RectF,
 }
@@ -399,6 +405,8 @@ const NOTICE_TIMER: usize = 1;
 const TOOLTIP_TIMER: usize = 2;
 /// `WM_MOUSELEAVE`; the crate has it only together with all common controls.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// In the messages of the mouse: Ctrl is held down.
+const MK_CONTROL: usize = 8;
 
 struct EditorState {
     hwnd: HWND,
@@ -426,6 +434,8 @@ struct EditorState {
     pan_y: f32,
     /// When `true`, resizing or maximizing the window automatically refits and centers the canvas.
     auto_fit: bool,
+    /// Then it was fitted to the width, as long pictures are.
+    by_width: bool,
     pending_crop: Option<RectF>,
     crop_shape: CropShape,
     /// Region adjustments within the current Crop session.

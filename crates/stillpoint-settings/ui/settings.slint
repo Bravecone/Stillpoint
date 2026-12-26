@@ -588,6 +588,9 @@ export component SettingsWindow inherits Window {
     in-out property <string> repeat-recording-hotkey: "";
     in-out property <string> repeat-recording-hk-status: "";
     in-out property <int> repeat-recording-hk-state: 0;
+    in-out property <string> scrolling-hotkey: "";
+    in-out property <string> scrolling-hk-status: "";
+    in-out property <int> scrolling-hk-state: 0;
     in-out property <int> rec-quality: 1; // 0=Small, 1=Standard, 2=High
     in-out property <int> rec-format: 0; // 0=H.264, 1=AV1 where needed
     in-out property <int> rec-fps: 60;
@@ -1247,6 +1250,21 @@ export component SettingsWindow inherits Window {
                                         }
                                     }
                                     clear-shortcut => { root.clear-hotkey(3); }
+                                }
+
+                                ShortcutRecorderRow {
+                                    label: "Scrolling Capture (opt.)";
+                                    shortcut: scrolling-hotkey;
+                                    status-text: scrolling-hk-status;
+                                    status-code: scrolling-hk-state;
+                                    optional: true;
+                                    is-recording: recording-slot == 8;
+                                    recording-preview: recording-preview;
+
+                                    toggle-record => {
+                                        if recording-slot == 8 { root.cancel-record-hotkey(); } else { root.start-record-hotkey(8); }
+                                    }
+                                    clear-shortcut => { root.clear-hotkey(8); }
                                 }
 
                                 Text {

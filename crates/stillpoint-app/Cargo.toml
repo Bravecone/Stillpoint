@@ -17,6 +17,7 @@ stillpoint-core = { path = "../stillpoint-core" }
 stillpoint-ipc = { path = "../stillpoint-ipc" }
 stillpoint-output = { path = "../stillpoint-output" }
 stillpoint-record = { path = "../stillpoint-record" }
+stillpoint-scroll = { path = "../stillpoint-scroll" }
 stillpoint-setup = { path = "../stillpoint-setup" }
 stillpoint-overlay = { path = "../stillpoint-overlay" }
 stillpoint-windows = { path = "../stillpoint-windows" }
@@ -29,15 +30,18 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
     "Win32_System_RemoteDesktop",
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",

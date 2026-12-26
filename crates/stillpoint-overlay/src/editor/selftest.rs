@@ -1139,11 +1139,25 @@ fn layouts_self_test(st: &mut EditorState, name: &str) -> Result<(), String> {
     // The point under the pointer stays there while zooming
     let r = st.canvas_rect();
     let at = Point::new((r.left + (r.right - r.left) * 0.3) as i32, (r.top + (r.bottom - r.top) * 0.6) as i32);
-    let before = st.screen_to_img(at);
-    st.zoom_at((at.x as f32, at.y as f32), st.zoom * 1.7);
-    let after = st.screen_to_img(at);
-    if before.dist(after) > 0.05 {
-        return Err(format!("zooming moved the picture under the pointer: {before:?}, {after:?}"));
+    let under = |st: &EditorState| {
+        let ((ox, oy), z) = (st.exact_origin(), st.zoom);
+        PointF::new((at.x as f32 - ox) / z, (at.y as f32 - oy) / z)
+    };
+    let (before, first) = (under(st), st.zoom);
+    for (round, by) in std::iter::once(1.7).chain([1.0 / 1.1, 1.1].into_iter().cycle().take(40)).enumerate() {
+        st.zoom_at((at.x as f32, at.y as f32), st.zoom * by);
+        let after = under(st);
+        if before.dist(after) > 0.05 {
+            return Err(format!("zooming {round} moved the picture under the pointer: {before:?}, {after:?}"));
+        }
+        // It is drawn on whole pixels, so at most half of one beside its exact place.
+        let ((x, y), (ex, ey)) = (st.image_origin(), st.exact_origin());
+        if (x, y) != (x.trunc(), y.trunc()) || (x - ex).abs() > 0.5 || (y - ey).abs() > 0.5 {
+            return Err(format!("drawn at {x}, {y} instead of {ex}, {ey}"));
+        }
+    }
+    if (st.zoom / first / 1.7 - 1.0).abs() > 0.001 {
+        return Err(format!("zoom {} instead of {}", st.zoom, first * 1.7));
     }
     st.zoom = 0.9;
     st.zoom_at((at.x as f32, at.y as f32), 1.2);
@@ -1158,7 +1172,7 @@ fn layouts_self_test(st: &mut EditorState, name: &str) -> Result<(), String> {
 
     // Half the size: the mark that hides stays solid in the middle
     st.handle_action(EditorAction::SetExportSize(50));
-    let (small, dims) = (st.export_image(), st.export_dims());
+    let (small, dims) = (st.export_image().map(|i| i.into_owned()), st.export_dims());
     st.saved_copy_path = Some(PathBuf::from("full.png"));
     st.handle_action(EditorAction::SetExportSize(50));
     let kept = st.saved_copy_path.is_some();

@@ -12,6 +12,9 @@ mod lifecycle;
 mod recorder;
 mod recorder_host;
 mod recorder_ui;
+mod scroll_drive;
+mod scroller;
+mod scroller_ui;
 mod setup;
 mod toast;
 mod tray;
@@ -96,6 +99,10 @@ fn main() {
     }
 
     // One screen recording, controlled by the tray host through standard input and output.
+    if args.iter().any(|a| a == "--scroller") {
+        std::process::exit(scroller::run());
+    }
+
     if args.iter().any(|a| a == "--recorder") {
         std::process::exit(recorder::run());
     }

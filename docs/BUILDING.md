@@ -20,6 +20,8 @@ pwsh -NoProfile -File .\scripts\package.ps1          # dist\packages\*.zip, dist
 
 The tests use generated pictures and sound instead of the screen, the microphone, and the clipboard (`.cargo\config.toml`). `target\release\stillpoint.exe --verify-e2e 25` tests capture, overlay, editor, and shortcuts with the finished program.
 
+Without a graphics card, Windows draws with the processor, as on GitHub's computers. To run the editor's tests that way: `$env:STILLPOINT_TEST_SOFTWARE_GRAPHICS = '1'; cargo test -p stillpoint-overlay`.
+
 **Beside an installed Stillpoint.** Only one ordinary Stillpoint runs at a time. A build with `$env:STILLPOINT_CHANNEL = 'dev'` has its own settings, startup entry, and lock. `scripts\deploy-dev.ps1` puts it into `dist\Stillpoint-dev\` and starts it.
 
 **Installing your own build.** Unpack the portable package and choose Settings → General → **Install on this computer**, or run `scripts\install.ps1` in the source folder. Both act on your real installation. The scripts `status.ps1`, `restart.ps1`, `rollback.ps1`, and `uninstall.ps1` belong to it.
@@ -37,6 +39,7 @@ cargo build --release --locked --manifest-path prototypes\recording\Cargo.toml
 | `editor-window-test.py`, `settings-window-test.py` | The windows of the editor and Settings |
 | `hotkey-tray-test.py`, `lifecycle-test.py`, `coexistence-test.py` | Shortcuts, starts and ends, two copies side by side |
 | `recording-tests.py`, `recording-tray-test.py`, `recording-frame-test.py` | The recorder with synthetic content |
+| `scrolling-tray-test.py` | A scrolling capture of an invented page, from the menu to the editor |
 | `setup-test.py`, `tests\installer-tests.ps1` | Installing, updating, going back, removing |
 | `hotkey-admin-test.py` | What Windows delivers over administrator windows. **Changes the visible desktop for some seconds** |
 | `sound-device-test.py` | Real sound devices. **Its part `real` uses your microphone** |

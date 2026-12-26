@@ -41,6 +41,30 @@ The result must match the line in `SHA256SUMS.txt` of the same release.
 
 With **Quick: Adjust** in the tray menu, the area stays open for changes until you confirm it.
 
+## Capture a long page
+
+Tray menu → **More ways to capture** → **Scrolling Capture**. Click the window, or drag over the part that scrolls. A small bar appears:
+
+| | |
+|---|---|
+| **Automatic** | Stillpoint scrolls down to the end and joins the parts. It then goes back to where you were |
+| **Manual** | You scroll with the wheel, not too fast. **Finish** when you have enough |
+| **Start from top** | Goes to the beginning first |
+
+While it runs, the bar shows the size so far and has **Pause**, **Finish**, and **Cancel**. **Finish** keeps what is there; **Cancel** keeps nothing. The picture opens in the editor, and is copied and saved as you have set it. The bar is never in the picture, and other windows in front do not matter. A shortcut can be set in Settings → **Hotkeys**; pressed again, it starts and finishes.
+
+**If parts do not fit together,** it stops and says why. Nothing is joined by guessing. Choose **Try again**, or **Manual** to go on from there yourself, or **Finish** with what is right so far.
+
+Good to know:
+
+- Mark only the part that scrolls, without its scroll bar, and clearly higher than one turn of the wheel moves.
+- Headers, footers, and buttons that stay in place are shown once. A bar at the side is shown at the top, and its place below stays empty.
+- Programs running as administrator can only be scrolled by you.
+- Pages in which every row looks the same are refused.
+- A page that changes while it is scrolled, such as a film or a feed, can contain older parts. A note says so if Stillpoint notices.
+- Pictures that load only when they come into view can arrive too late and leave an empty place. Scroll through such a page once before you capture it.
+- It ends at 60,000 pixels of height, or earlier for very wide areas (120 million pixels).
+
 ## Annotate
 
 `Shift+PrintScreen` captures and shows the tools at once. **Edit** in the tray menu opens the latest capture in the editor. You can also open, drop, or paste a picture there. Your original stays as it is: **Save** suggests a new file.

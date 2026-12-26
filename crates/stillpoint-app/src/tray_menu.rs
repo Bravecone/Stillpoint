@@ -2,6 +2,7 @@
 //!
 //! - Drawn with GDI and [`crate::canvas`]. No Direct3D, Direct2D, or Slint in the tray program.
 //! - Colours and icons are those of the image editor.
+//! - The drawer has groups in a fixed order. On a low screen it scrolls; nothing gets smaller.
 //! - Keyboard: arrows, `Home`, `End`, `Enter`, `Space`, `Esc`. It closes when it loses the focus.
 //! - While a recording runs it shows the time, Pause, and Stop, and it is left out of the video.
 
@@ -17,7 +18,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, DT_CENTER, DT_LEFT, DT_RIGHT, EndPaint, InvalidateRect, PAINTSTRUCT,
+    BeginPaint, DT_CENTER, DT_LEFT, DT_RIGHT, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -28,6 +29,7 @@ use crate::canvas::{Canvas, Palette, STOP, STOP_HOVER, colorref, mono, ui};
 
 const TRAY_MENU_CLASS: windows::core::PCWSTR = w!("StillpointThemedTrayFlyoutClass");
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WIDTH: f32 = 328.0;
 
 /// Command IDs shared with `tray.rs`.
 pub const CMD_CAPTURE_QUICK: usize = 1001;
@@ -52,6 +54,7 @@ pub const CMD_COPY_LAST: usize = 1019;
 pub const CMD_LAST_FOLDER: usize = 1020;
 pub const CMD_PLAY_LAST: usize = 1021;
 pub const CMD_EDIT_RECORDING: usize = 1022;
+pub const CMD_SCROLLING: usize = 1023;
 pub const CMD_EXIT: usize = 1099;
 /// Opens and closes the drawer; never sent to the tray host.
 const CMD_DRAWER: usize = 1;
@@ -83,6 +86,9 @@ pub struct TrayMenuSnapshot {
     pub repeat_region: HotkeySlotStatus,
     pub record: HotkeySlotStatus,
     pub repeat_recording: HotkeySlotStatus,
+    pub scrolling: HotkeySlotStatus,
+    /// A scrolling capture is open, and whether it has started.
+    pub scrolling_now: Option<bool>,
     pub has_last_recording_area: bool,
     pub recording: Option<RecordingNow>,
     pub has_last_region: bool,
@@ -99,7 +105,7 @@ impl Default for TrayMenuSnapshot {
         let none = HotkeySlotStatus::disabled;
         Self {
             quick: none(), annotate: none(), active_window: none(), repeat_region: none(), record: none(),
-            repeat_recording: none(), has_last_recording_area: false, recording: None, has_last_region: false,
+            repeat_recording: none(), scrolling: none(), scrolling_now: None, has_last_recording_area: false, recording: None, has_last_region: false,
             has_last_capture: false, latest: None, clipboard_enabled: true, auto_save_enabled: false,
             quick_behavior: QuickCaptureBehavior::Instant, dark_theme: None,
         }
@@ -115,6 +121,8 @@ enum Kind {
     Stop,
     Pause { paused: bool },
     Row,
+    /// A row of the drawer, with its icon
+    Command(IconKind),
     Drawer,
     Toggle(bool),
     /// Under the title of the latest result.
@@ -130,11 +138,17 @@ struct Item {
     conflict: bool,
     enabled: bool,
     kind: Kind,
+    /// In the drawer, counted from its upper edge before it was scrolled.
     rect: RECT,
 }
 
-/// Where everything is. `tight` is raised until the flyout fits on the screen: 1 has lower rows,
-/// 2 even lower ones, and it leaves out the latest result while the drawer is open.
+impl Item {
+    fn in_drawer(&self) -> bool {
+        matches!(self.kind, Kind::Command(_))
+    }
+}
+
+/// Where everything is. On a low screen the open drawer shows only a part of itself.
 #[derive(Debug, Default)]
 struct Layout {
     width: i32,
@@ -145,6 +159,9 @@ struct Layout {
     time: Option<(RECT, RECT)>,
     preview: Option<RECT>,
     title: RECT,
+    /// The visible part of the open drawer, and its whole height.
+    drawer: Option<(RECT, i32)>,
+    headings: Vec<(&'static str, RECT)>,
 }
 
 fn shortcut_for_slot(slot: &HotkeySlotStatus) -> (String, bool) {
@@ -160,23 +177,20 @@ fn shortcut_for_slot(slot: &HotkeySlotStatus) -> (String, bool) {
 }
 
 impl Layout {
+    /// The drawer is never lower than this, in DIP: four rows and a heading.
+    const LOWEST_DRAWER: f32 = 146.0;
+
     fn new(snap: &TrayMenuSnapshot, drawer: bool, scale: f32, room: i32) -> Self {
-        let mut layout = Self::default();
-        for tight in 0..3 {
-            layout = Self::build(snap, drawer, scale, tight);
-            if layout.height <= room {
-                break;
-            }
-        }
-        layout
+        let l = Self::build(snap, drawer, scale, room, true);
+        // Only on a very low screen the latest result makes room for the open drawer.
+        if l.height > room { Self::build(snap, drawer, scale, room, false) } else { l }
     }
 
-    fn build(snap: &TrayMenuSnapshot, drawer: bool, scale: f32, tight: u8) -> Self {
+    fn build(snap: &TrayMenuSnapshot, drawer: bool, scale: f32, room: i32, with_latest: bool) -> Self {
         let s = |dip: f32| (dip * scale).round() as i32;
-        let mut l = Self { width: s(304.0), header: s(40.0), ..Default::default() };
+        let mut l = Self { width: s(WIDTH), header: s(40.0), ..Default::default() };
         let (left, right) = (s(8.0), l.width - s(8.0));
-        let row_h = s([32.0, 27.0, 24.0][tight as usize]);
-        let gap = s(if tight > 0 { 0.0 } else { 2.0 });
+        let row_h = s(30.0);
         let item = |cmd: usize, label: &str, slot: Option<&HotkeySlotStatus>, kind: Kind, rect: RECT| {
             let (shortcut, conflict) = slot.map(shortcut_for_slot).unwrap_or_default();
             Item { cmd, label: label.into(), shortcut, conflict, enabled: true, kind, rect }
@@ -206,39 +220,61 @@ impl Layout {
             y += s(6.0);
             l.items.push(item(CMD_CAPTURE_QUICK, "Quick Capture", Some(&snap.quick), Kind::Row, across(y, row_h)));
         } else {
-            let h = s(if tight > 0 { 72.0 } else { 86.0 });
+            let h = s(86.0);
             l.items.push(item(CMD_CAPTURE_QUICK, "Capture", Some(&snap.quick), Kind::Big(IconKind::Camera), half(0, y, h)));
             l.items.push(item(CMD_RECORD, "Record", Some(&snap.record), Kind::Big(IconKind::Record), half(1, y, h)));
             y += h + s(6.0);
             l.items.push(item(CMD_CAPTURE_ANNOTATE, "Annotated Capture", Some(&snap.annotate), Kind::Row, across(y, row_h)));
         }
-        y += row_h + gap;
-
-        let mut row = |y: &mut i32, cmd: usize, label: &str, slot: Option<&HotkeySlotStatus>, enabled: bool, kind: Kind| {
-            l.items.push(Item { enabled, ..item(cmd, label, slot, kind, across(*y, row_h)) });
-            *y += row_h + gap;
-        };
-        row(&mut y, CMD_DRAWER, "More ways to capture", None, true, Kind::Drawer);
-        let latest = snap.latest.as_ref().filter(|_| snap.recording.is_none() && !(drawer && tight > 1));
+        y += row_h;
+        l.items.push(item(CMD_DRAWER, "More ways to capture", None, Kind::Drawer, across(y, row_h)));
+        y += row_h;
+        let latest = snap.latest.as_ref().filter(|_| snap.recording.is_none() && (with_latest || !drawer));
+        let drawer_top = y;
         if drawer {
-            if snap.recording.is_some() {
-                row(&mut y, CMD_CAPTURE_ANNOTATE, "Annotated Capture", Some(&snap.annotate), true, Kind::Row);
+            use IconKind as I;
+            // The order never changes. What is not possible at the moment is grey.
+            let idle = snap.recording.is_none();
+            let scrolling = match snap.scrolling_now {
+                None => "Scrolling Capture",
+                Some(false) => "Start Scrolling",
+                Some(true) => "Finish Scrolling",
+            };
+            type Row<'a> = (usize, &'a str, Option<&'a HotkeySlotStatus>, IconKind, bool);
+            let mut capture: Vec<Row> = Vec::new();
+            if !idle {
+                capture.push((CMD_CAPTURE_ANNOTATE, "Annotated Capture", Some(&snap.annotate), I::Editor, true));
             }
-            row(&mut y, CMD_CAPTURE_ACTIVE_WIN, "Capture Active Window", Some(&snap.active_window), true, Kind::Row);
-            row(&mut y, CMD_CAPTURE_MONITOR, "Capture Primary Monitor", None, true, Kind::Row);
-            row(&mut y, CMD_CAPTURE_ALL, "Capture All Monitors", None, true, Kind::Row);
-            row(&mut y, CMD_REPEAT_REGION, "Repeat Last Region", Some(&snap.repeat_region), snap.has_last_region, Kind::Row);
-            row(&mut y, CMD_CAPTURE_DELAY_3S, "Delayed Capture (3 s)", None, true, Kind::Row);
-            if snap.recording.is_none() {
-                let slot = Some(&snap.repeat_recording);
-                row(&mut y, CMD_REPEAT_RECORDING, "Repeat Last Recording Area", slot, snap.has_last_recording_area, Kind::Row);
-            }
-            // Beside a recording, the last picture has no other place.
+            capture.extend([
+                (CMD_CAPTURE_ACTIVE_WIN, "Active Window", Some(&snap.active_window), I::Window, true),
+                (CMD_CAPTURE_MONITOR, "Primary Monitor", None, I::Monitor, true),
+                (CMD_CAPTURE_ALL, "All Monitors", None, I::Monitors, true),
+                (CMD_SCROLLING, scrolling, Some(&snap.scrolling), I::Scrolling, true),
+                (CMD_CAPTURE_DELAY_3S, "Delayed Capture (3 s)", None, I::Timer, true),
+            ]);
+            let repeat = vec![
+                (CMD_REPEAT_REGION, "Last Capture Region", Some(&snap.repeat_region), I::Region, snap.has_last_region),
+                (CMD_REPEAT_RECORDING, "Last Recording Area", Some(&snap.repeat_recording), I::Camcorder, idle && snap.has_last_recording_area),
+            ];
+            let mut tools = vec![
+                (CMD_OPEN_EDITOR, "Open Editor", None, I::Picture, true),
+                (CMD_OPEN_FOLDER, "Open Capture Folder", None, I::Open, true),
+            ];
+            // Where the latest result is a recording or not shown, the picture has no other place.
             if snap.has_last_capture && latest.is_none_or(|r| r.video) {
-                row(&mut y, CMD_EDIT_LAST, "Edit Last Capture", None, true, Kind::Row);
+                tools.push((CMD_EDIT_LAST, "Edit Last Capture", None, I::Editor, true));
             }
-            row(&mut y, CMD_OPEN_EDITOR, "Open Image Editor", None, true, Kind::Row);
-            row(&mut y, CMD_OPEN_FOLDER, "Open Capture Folder", None, true, Kind::Row);
+            let mut at = 0;
+            for (name, rows) in [("Capture", capture), ("Repeat", repeat), ("Tools", tools)] {
+                l.headings.push((name, across(at, s(26.0))));
+                at += s(26.0);
+                for (cmd, label, slot, icon, enabled) in rows {
+                    l.items.push(Item { enabled, ..item(cmd, label, slot, Kind::Command(icon), across(at, row_h)) });
+                    at += row_h;
+                }
+            }
+            l.drawer = Some((across(drawer_top, at), at));
+            y += at;
         }
         let mut line = |lines: &mut Vec<i32>| {
             lines.push(y + s(4.0));
@@ -252,7 +288,7 @@ impl Layout {
             let preview = RECT { left: inner, top, right: inner + s(84.0), bottom: top + s(50.0) };
             l.preview = Some(preview);
             l.title = RECT { left: preview.right + s(10.0), top, right: right - s(6.0), bottom: top + s(22.0) };
-            let mut x = l.title.left - s(8.0);
+            let mut x = l.title.left - s(10.5);
             let links = [
                 (CMD_PLAY_LAST, "Play", 42.0),
                 (if r.video { CMD_EDIT_RECORDING } else { CMD_EDIT_LAST }, "Edit", 42.0),
@@ -280,7 +316,7 @@ impl Layout {
             (CMD_TOGGLE_AUTOSAVE, "Auto-Save Locally", snap.auto_save_enabled),
         ] {
             l.items.push(item(cmd, label, None, Kind::Toggle(on), across(y, row_h)));
-            y += row_h + gap;
+            y += row_h;
         }
         l.lines.push(y + s(4.0));
         y += s(10.0);
@@ -288,6 +324,17 @@ impl Layout {
         l.items.push(item(CMD_OPEN_SETTINGS, "Settings", None, Kind::Footer, RECT { right: left + s(80.0), ..across(y, h) }));
         l.items.push(item(CMD_EXIT, "Exit", None, Kind::Footer, RECT { left: right - s(56.0), ..across(y, h) }));
         l.height = y + h + s(8.0);
+        if let Some((view, all)) = l.drawer {
+            // What does not fit is taken from the drawer, and everything below it moves up.
+            let less = (l.height - room).clamp(0, (all - s(Self::LOWEST_DRAWER)).max(0));
+            let up = |r: &mut RECT| (r.top, r.bottom) = (r.top - less, r.bottom - less);
+            l.items.iter_mut().filter(|i| !i.in_drawer() && i.rect.top >= view.bottom).for_each(|i| up(&mut i.rect));
+            l.lines.iter_mut().filter(|y| **y >= view.bottom).for_each(|y| *y -= less);
+            l.preview.iter_mut().for_each(up);
+            up(&mut l.title);
+            l.height -= less;
+            l.drawer = Some((RECT { bottom: view.bottom - less, ..view }, all));
+        }
         l
     }
 }
@@ -299,6 +346,12 @@ struct MenuInner {
     scale: f32,
     layout: Layout,
     drawer: bool,
+    /// Rows of the drawer above its visible part
+    scrolled: i32,
+    /// Where the pointer took hold of the scroll bar, and `scrolled` then
+    dragging: Option<(i32, i32)>,
+    /// Not yet a whole notch of the wheel
+    wheel: i32,
     /// Where the flyout may be, and whether its lower edge stays in place when it grows.
     work: RECT,
     upwards: bool,
@@ -329,7 +382,7 @@ impl TrayMenu {
                 WS_POPUP,
                 0,
                 0,
-                304,
+                328,
                 420,
                 Some(owner_hwnd),
                 None,
@@ -345,6 +398,9 @@ impl TrayMenu {
             scale: 1.0,
             layout: Layout::default(),
             drawer: false,
+            scrolled: 0,
+            dragging: None,
+            wheel: 0,
             work: RECT { right: i32::MAX / 2, bottom: i32::MAX / 2, ..Default::default() },
             upwards: true,
             selected: None,
@@ -373,7 +429,7 @@ impl TrayMenu {
             m.work = RECT { left: wa.left + margin, top: wa.top + margin, right: wa.right - margin, bottom: wa.bottom - margin };
         }
         m.snap = snap;
-        m.drawer = false;
+        (m.drawer, m.scrolled, m.dragging) = (false, 0, None);
         m.pointer_inside = false;
         m.visible = true;
         m.relayout();
@@ -402,7 +458,7 @@ impl TrayMenu {
         let other = snap.recording.is_some() != m.snap.recording.is_some();
         m.snap = snap;
         if other {
-            m.drawer = false;
+            (m.drawer, m.scrolled) = (false, 0);
             m.keep_out_of_recording();
         }
         m.refresh();
@@ -426,7 +482,7 @@ impl TrayMenu {
     /// Draws the flyout without a window, after checking that nothing overlaps or leaves it.
     pub fn render_for_test(&mut self, snap: TrayMenuSnapshot, drawer: bool, scale: f32, room: i32) -> Result<(u32, u32, Vec<u8>), String> {
         let m = &mut *self.inner;
-        (m.snap, m.drawer, m.scale, m.visible) = (snap, drawer, scale, true);
+        (m.snap, m.drawer, m.scale, m.visible, m.scrolled) = (snap, drawer, scale, true, 0);
         m.work = RECT { left: 0, top: 0, right: i32::MAX / 2, bottom: room };
         m.relayout();
         m.select_first();
@@ -435,11 +491,15 @@ impl TrayMenu {
             return Err(format!("The tray flyout is {} high, but only {room} fit", l.height));
         }
         for (i, a) in l.items.iter().enumerate() {
-            let r = a.rect;
-            if r.left < 0 || r.top < 0 || r.right > l.width || r.bottom > l.height || r.right <= r.left || r.bottom <= r.top {
+            let (r, high) = (a.rect, if a.in_drawer() { l.drawer.map_or(0, |d| d.1) } else { l.height });
+            if r.left < 0 || r.top < 0 || r.right > l.width || r.bottom > high || r.right <= r.left || r.bottom <= r.top {
                 return Err(format!("'{}' leaves the tray flyout", a.label));
             }
-            for b in &l.items[i + 1..] {
+            let under = l.drawer.is_some_and(|(v, _)| !a.in_drawer() && r.top < v.bottom && r.bottom > v.top);
+            if under {
+                return Err(format!("'{}' lies under the drawer", a.label));
+            }
+            for b in l.items[i + 1..].iter().filter(|b| b.in_drawer() == a.in_drawer()) {
                 let q = b.rect;
                 if r.left < q.right && r.right > q.left && r.top < q.bottom && r.bottom > q.top {
                     return Err(format!("Overlapping TrayMenu items: '{}' overlaps '{}'", a.label, b.label));
@@ -488,6 +548,7 @@ impl MenuInner {
     fn relayout(&mut self) {
         let selected = self.selected.and_then(|i| self.layout.items.get(i)).map(|i| i.cmd);
         self.layout = Layout::new(&self.snap, self.drawer, self.scale, self.work.bottom - self.work.top);
+        self.scrolled = self.scrolled.clamp(0, self.hidden_rows());
         self.selected = selected.and_then(|cmd| self.layout.items.iter().position(|i| i.cmd == cmd));
     }
 
@@ -524,9 +585,66 @@ impl MenuInner {
     }
 
     fn hit_test(&self, pt: POINT) -> Option<usize> {
+        let view = self.layout.drawer.map(|d| d.0).filter(|v| pt.y >= v.top && pt.y < v.bottom);
+        // In the drawer, rows are counted from its own upper edge.
+        let y = view.map_or(pt.y, |v| pt.y - v.top + self.scrolled);
         self.layout.items.iter().position(|i| {
-            pt.x >= i.rect.left && pt.x < i.rect.right && pt.y >= i.rect.top && pt.y < i.rect.bottom
+            i.in_drawer() == view.is_some() && pt.x >= i.rect.left && pt.x < i.rect.right && y >= i.rect.top && y < i.rect.bottom
         })
+    }
+
+    /// So many pixels of the drawer have no room.
+    fn hidden_rows(&self) -> i32 {
+        self.layout.drawer.map_or(0, |(view, all)| (all - (view.bottom - view.top)).max(0))
+    }
+
+    fn scroll_to(&mut self, row: i32) {
+        let row = row.clamp(0, self.hidden_rows());
+        if row != self.scrolled {
+            self.scrolled = row;
+            self.redraw();
+        }
+    }
+
+    /// Brings the selected command into view, with its heading if it is the first of a group.
+    fn show_selected(&mut self) {
+        let Some(r) = self.selected.and_then(|i| self.layout.items.get(i)).filter(|i| i.in_drawer()).map(|i| i.rect) else { return };
+        let Some((view, _)) = self.layout.drawer else { return };
+        let above = self.layout.headings.iter().find(|h| h.1.bottom == r.top).map_or(r.top, |h| h.1.top);
+        let edge = (14.0 * self.scale) as i32;
+        self.scroll_to(self.scrolled.min(above.max(edge) - edge).max(r.bottom + edge - (view.bottom - view.top)));
+    }
+
+    /// The scroll bar: where it runs, and its handle.
+    fn scroll_bar(&self) -> Option<(RECT, RECT)> {
+        let (view, all) = self.layout.drawer.filter(|_| self.hidden_rows() > 0)?;
+        let s = |dip: f32| (dip * self.scale).round() as i32;
+        let track = RECT { left: self.layout.width - s(6.0), top: view.top + s(4.0), right: self.layout.width - s(3.0), bottom: view.bottom - s(4.0) };
+        let high = track.bottom - track.top;
+        let handle = (high * (view.bottom - view.top) / all).max(s(24.0));
+        let top = track.top + (high - handle) * self.scrolled / self.hidden_rows();
+        Some((track, RECT { top, bottom: top + handle, ..track }))
+    }
+
+    /// Takes hold of the scroll bar, which is easier to hit than it is wide.
+    fn grab(&mut self, p: POINT) -> bool {
+        let Some((track, handle)) = self.scroll_bar() else { return false };
+        if p.x < track.left - (4.0 * self.scale) as i32 || p.y < track.top || p.y >= track.bottom {
+            return false;
+        }
+        if p.y < handle.top || p.y >= handle.bottom {
+            let free = (track.bottom - track.top - (handle.bottom - handle.top)).max(1);
+            self.scroll_to((p.y - track.top - (handle.bottom - handle.top) / 2) * self.hidden_rows() / free);
+        }
+        self.dragging = Some((p.y, self.scrolled));
+        true
+    }
+
+    fn drag(&mut self, y: i32) {
+        if let (Some((from, scrolled)), Some((track, handle))) = (self.dragging, self.scroll_bar()) {
+            let free = (track.bottom - track.top - (handle.bottom - handle.top)).max(1);
+            self.scroll_to(scrolled + (y - from) * self.hidden_rows() / free);
+        }
     }
 
     fn move_selection(&mut self, delta: i32) {
@@ -538,6 +656,7 @@ impl MenuInner {
             None => 0,
         };
         self.selected = Some(enabled[next]);
+        self.show_selected();
         self.redraw();
     }
 
@@ -606,7 +725,48 @@ impl MenuInner {
             c.text(&latest.title, ui(12.5, 400), p.ink, l.title, DT_LEFT);
         }
 
-        for (i, item) in l.items.iter().enumerate() {
+        self.draw_items(&mut c, false);
+        if let Some((view, all)) = l.drawer {
+            // On a sheet of its own, of which a part is shown.
+            let mut sheet = Canvas::new(l.width, all, self.scale, p.panel)?;
+            for (name, r) in &l.headings {
+                let r = RECT { left: r.left + s(10.0), top: r.top + s(6.0), ..*r };
+                sheet.text(name, ui(11.5, 600), p.dim, r, DT_LEFT);
+            }
+            self.draw_items(&mut sheet, true);
+            let part = RECT { left: 0, top: self.scrolled, right: l.width, bottom: self.scrolled + view.bottom - view.top };
+            c.put(&mut sheet, part, (0, view.top));
+            let edge = s(14.0);
+            if self.scrolled > 0 {
+                c.fade(RECT { left: 0, right: l.width, bottom: view.top + edge, ..view }, p.panel, true);
+            }
+            if self.scrolled < self.hidden_rows() {
+                c.fade(RECT { left: 0, right: l.width, top: view.bottom - edge, ..view }, p.panel, false);
+            }
+            if let Some((_, handle)) = self.scroll_bar() {
+                c.fill(handle, 2.0, if self.dragging.is_some() { p.dim } else { p.faint });
+            }
+        }
+        Ok(c)
+    }
+
+    /// The longest shortcuts are written a little smaller, so that they fit beside or under the name.
+    fn shortcut_size(&self, c: &Canvas, item: &Item) -> f32 {
+        let s = |dip: f32| (dip * self.scale).round() as i32;
+        let taken = match item.kind {
+            Kind::Big(_) => s(8.0),
+            Kind::Command(_) => s(60.0) + c.text_width(&item.label, ui(12.5, 400)),
+            _ => s(32.0) + c.text_width(&item.label, ui(12.5, 400)),
+        };
+        let free = item.rect.right - item.rect.left - taken;
+        [10.5, 10.0, 9.5, 9.0].into_iter().find(|size| c.text_width(&item.shortcut, mono(*size)) <= free).unwrap_or(8.5)
+    }
+
+    fn draw_items(&self, c: &mut Canvas, in_drawer: bool) {
+        let l = &self.layout;
+        let p = Palette::new(self.is_dark());
+        let s = |dip: f32| (dip * self.scale).round() as i32;
+        for (i, item) in l.items.iter().enumerate().filter(|(_, i)| i.in_drawer() == in_drawer) {
             let on = self.selected == Some(i) && item.enabled;
             let r = item.rect;
             let label = RECT { left: r.left + s(10.0), right: r.right - s(10.0), ..r };
@@ -630,7 +790,8 @@ impl MenuInner {
                     let top = r.top + spare;
                     c.icon(icon, line(top, 26.0), 26.0, color, color);
                     c.text(&item.label, ui(13.5, 600), p.ink, line(top + s(28.0), 20.0), DT_CENTER);
-                    c.text(&item.shortcut, mono(10.5), if item.conflict { p.amber } else { p.dim }, line(top + s(48.0), 16.0), DT_CENTER);
+                    let size = self.shortcut_size(c, item);
+                    c.text(&item.shortcut, mono(size), if item.conflict { p.amber } else { p.dim }, line(top + s(48.0), 16.0), DT_CENTER);
                 }
                 Kind::Stop | Kind::Pause { .. } => {
                     let (icon, fill, ink) = match item.kind {
@@ -646,21 +807,34 @@ impl MenuInner {
                     c.icon(icon, RECT { left: start, right: start + s(16.0), ..r }, 16.0, ink, ink);
                     c.text(&item.label, ui(13.0, 600), ink, RECT { left: start + s(22.0), ..r }, DT_LEFT);
                 }
-                Kind::Row | Kind::Drawer | Kind::Toggle(_) | Kind::Footer | Kind::Link => {
+                Kind::Row | Kind::Command(_) | Kind::Drawer | Kind::Toggle(_) | Kind::Footer | Kind::Link => {
                     if on {
-                        c.fill(r, 6.0, p.raise);
+                        c.fill(r, 6.0, p.chosen());
                     }
-                    let ink = if item.enabled { p.ink } else { p.faint };
+                    let ink = if on { p.accent } else if item.enabled { p.ink } else { p.faint };
+                    let mut label = label;
+                    if let Kind::Command(icon) = item.kind {
+                        let place = RECT { left: label.left, right: label.left + s(18.0), ..r };
+                        c.icon(icon, place, 18.0, ink, ink);
+                        label.left = place.right + s(10.0);
+                    }
+                    let size = self.shortcut_size(c, item);
+                    let shortcut = c.text_width(&item.shortcut, mono(size));
+                    let whole = label;
+                    if shortcut > 0 {
+                        // The name gives way, never the shortcut, and they never touch.
+                        label.right -= shortcut + s(12.0);
+                    }
                     match item.kind {
                         Kind::Footer => {
-                            let color = if on || item.cmd == CMD_OPEN_SETTINGS { p.ink } else { p.dim };
+                            let color = if on { p.accent } else if item.cmd == CMD_OPEN_SETTINGS { p.ink } else { p.dim };
                             c.text(&item.label, ui(12.5, 400), color, label, if item.cmd == CMD_EXIT { DT_RIGHT } else { DT_LEFT });
                         }
                         Kind::Link => c.text(&item.label, ui(12.5, 400), p.accent, r, DT_CENTER),
                         _ => c.text(&item.label, ui(12.5, 400), ink, label, DT_LEFT),
                     }
                     let color = if item.conflict { p.amber } else if item.enabled { p.dim } else { p.faint };
-                    c.text(&item.shortcut, mono(10.5), color, label, DT_RIGHT);
+                    c.text(&item.shortcut, mono(size), color, whole, DT_RIGHT);
                     if item.kind == Kind::Drawer {
                         let icon = if self.drawer { IconKind::ChevronUp } else { IconKind::ChevronDown };
                         c.icon(icon, RECT { left: r.right - s(28.0), right: r.right - s(8.0), ..r }, 16.0, p.dim, p.dim);
@@ -676,7 +850,6 @@ impl MenuInner {
                 }
             }
         }
-        Ok(c)
     }
 
     fn paint(&self, hwnd: HWND) {
@@ -726,6 +899,10 @@ unsafe extern "system" fn menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                     };
                     st.pointer_inside = unsafe { TrackMouseEvent(&mut t) }.is_ok();
                 }
+                if st.dragging.is_some() {
+                    st.drag(point(lparam).y);
+                    return LRESULT(0);
+                }
                 let hit = st.hit_test(point(lparam));
                 if hit != st.selected {
                     st.selected = hit;
@@ -733,6 +910,30 @@ unsafe extern "system" fn menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 }
             }
             WM_MOUSELEAVE => st.pointer_inside = false,
+            WM_LBUTTONDOWN => {
+                if st.grab(point(lparam)) {
+                    unsafe { SetCapture(hwnd) };
+                    st.redraw();
+                }
+            }
+            WM_CAPTURECHANGED => st.dragging = None,
+            WM_MOUSEWHEEL => {
+                st.wheel += (wparam.0 >> 16) as i16 as i32;
+                // Two rows for a notch; a touchpad sends smaller parts.
+                let by = (st.wheel as f32 / 120.0 * 60.0 * st.scale) as i32;
+                if by != 0 {
+                    st.wheel = 0;
+                    st.scroll_to(st.scrolled - by);
+                    let mut p = point(lparam);
+                    let _ = unsafe { ScreenToClient(hwnd, &mut p) };
+                    st.selected = st.hit_test(p);
+                    st.redraw();
+                }
+            }
+            WM_LBUTTONUP if st.dragging.take().is_some() => {
+                let _ = unsafe { ReleaseCapture() };
+                st.redraw();
+            }
             WM_LBUTTONUP => {
                 if let Some(i) = st.hit_test(point(lparam)) {
                     st.activate(i);
@@ -807,6 +1008,7 @@ mod tests {
             ("video", TrayMenuSnapshot { latest: Some(latest(true)), auto_save_enabled: true, ..snap() }, false),
             ("video-drawer", TrayMenuSnapshot { latest: Some(latest(true)), ..snap() }, true),
             ("unsaved", TrayMenuSnapshot { latest: Some(LatestResult { saved: false, preview: None, ..latest(false) }), ..snap() }, false),
+            ("long-drawer", with_long_shortcuts(), true),
             ("first", TrayMenuSnapshot { dark_theme: Some(true), record: conflict, ..Default::default() }, false),
             ("recording", TrayMenuSnapshot { recording: recording(false), ..snap() }, false),
             ("recording-drawer", TrayMenuSnapshot { recording: recording(false), ..snap() }, true),
@@ -837,15 +1039,15 @@ mod tests {
     /// Whatever the state, every function can be reached with the drawer open.
     #[test]
     fn every_function_is_reachable() {
-        let commands = |snap: &TrayMenuSnapshot, drawer: bool, tight: u8| -> Vec<usize> {
-            Layout::build(snap, drawer, 1.0, tight).items.iter().filter(|i| i.enabled).map(|i| i.cmd).collect()
+        let commands = |snap: &TrayMenuSnapshot, drawer: bool, (room, with_latest): (i32, bool)| -> Vec<usize> {
+            Layout::build(snap, drawer, 1.0, room, with_latest).items.iter().filter(|i| i.enabled).map(|i| i.cmd).collect()
         };
         let always = [
             CMD_CAPTURE_QUICK, CMD_CAPTURE_ANNOTATE, CMD_CAPTURE_ACTIVE_WIN, CMD_CAPTURE_MONITOR, CMD_CAPTURE_ALL, CMD_REPEAT_REGION,
-            CMD_CAPTURE_DELAY_3S, CMD_EDIT_LAST, CMD_OPEN_EDITOR, CMD_OPEN_FOLDER, CMD_TOGGLE_CLIPBOARD, CMD_TOGGLE_AUTOSAVE,
+            CMD_SCROLLING, CMD_CAPTURE_DELAY_3S, CMD_EDIT_LAST, CMD_OPEN_EDITOR, CMD_OPEN_FOLDER, CMD_TOGGLE_CLIPBOARD, CMD_TOGGLE_AUTOSAVE,
             CMD_TOGGLE_QUICK_BEHAVIOR, CMD_OPEN_SETTINGS, CMD_EXIT,
         ];
-        for tight in 0..3 {
+        for tight in [(2000, true), (480, true), (480, false)] {
             for (snap, more) in [
                 (snap(), &[CMD_RECORD, CMD_REPEAT_RECORDING][..]),
                 (TrayMenuSnapshot { latest: Some(latest(true)), ..snap() }, &[CMD_RECORD, CMD_REPEAT_RECORDING]),
@@ -853,17 +1055,128 @@ mod tests {
             ] {
                 let there = commands(&snap, true, tight);
                 for cmd in always.iter().chain(more) {
-                    assert_eq!(there.iter().filter(|c| *c == cmd).count(), 1, "{cmd} with {tight}: {there:?}");
+                    assert_eq!(there.iter().filter(|c| *c == cmd).count(), 1, "{cmd} with {tight:?}: {there:?}");
                 }
             }
         }
         // The latest result has the actions that fit it.
-        let first = commands(&TrayMenuSnapshot { latest: Some(latest(true)), ..snap() }, false, 0);
+        let wide = (2000, true);
+        let first = commands(&TrayMenuSnapshot { latest: Some(latest(true)), ..snap() }, false, wide);
         assert!(first.contains(&CMD_PLAY_LAST) && first.contains(&CMD_EDIT_RECORDING) && first.contains(&CMD_COPY_LAST) && first.contains(&CMD_LAST_FOLDER) && !first.contains(&CMD_EDIT_LAST));
         let cached = LatestResult { saved: false, ..latest(false) };
-        let first = commands(&TrayMenuSnapshot { latest: Some(cached), ..snap() }, false, 0);
+        let first = commands(&TrayMenuSnapshot { latest: Some(cached), ..snap() }, false, wide);
         assert!(first.contains(&CMD_EDIT_LAST) && first.contains(&CMD_COPY_LAST) && !first.contains(&CMD_LAST_FOLDER) && !first.contains(&CMD_PLAY_LAST));
-        assert!(!commands(&snap(), false, 0).contains(&CMD_CAPTURE_ALL));
+        assert!(!commands(&snap(), false, wide).contains(&CMD_CAPTURE_ALL));
+    }
+
+    /// Every command with the longest shortcut that can be set.
+    fn with_long_shortcuts() -> TrayMenuSnapshot {
+        let long = || slot("Ctrl+Alt+Shift+PrintScreen");
+        TrayMenuSnapshot {
+            quick: long(), annotate: long(), record: long(), active_window: long(), repeat_region: long(), repeat_recording: long(), scrolling: long(),
+            ..snap()
+        }
+    }
+
+    #[test]
+    fn no_text_is_cut_off() {
+        let mut menu = TrayMenu::new(HWND::default()).unwrap();
+        let states = [
+            snap(),
+            with_long_shortcuts(),
+            TrayMenuSnapshot { latest: Some(latest(true)), ..with_long_shortcuts() },
+            TrayMenuSnapshot { scrolling_now: Some(true), ..with_long_shortcuts() },
+            TrayMenuSnapshot { recording: recording(true), ..with_long_shortcuts() },
+        ];
+        for (n, snap) in states.iter().enumerate() {
+            for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+                for room in [i32::MAX / 2, (552.0 * scale) as i32] {
+                    menu.render_for_test(snap.clone(), true, scale, room).unwrap();
+                    let (m, c) = (&*menu.inner, menu.inner.draw().unwrap());
+                    let l = &m.layout;
+                    let s = |dip: f32| (dip * scale).round() as i32;
+                    let what = |i: &Item| format!("{} in state {n} at {scale}", i.label);
+                    // That the rectangles do not overlap is checked where they are drawn.
+                    for i in &l.items {
+                        let bold = matches!(i.kind, Kind::Big(_));
+                        let label = c.text_width(&i.label, if bold { ui(13.5, 600) } else { ui(12.5, 400) });
+                        let wide = i.rect.right - i.rect.left;
+                        let shortcut = c.text_width(&i.shortcut, mono(m.shortcut_size(&c, i)));
+                        let needed = match i.kind {
+                            Kind::Big(_) => label.max(shortcut),
+                            Kind::Command(_) => s(48.0) + label + if shortcut > 0 { shortcut + s(12.0) } else { 0 },
+                            Kind::Row => s(20.0) + label + if shortcut > 0 { shortcut + s(12.0) } else { 0 },
+                            Kind::Toggle(_) => s(62.0) + label,
+                            Kind::Drawer => s(46.0) + label,
+                            Kind::Link => label,
+                            _ => 0,
+                        };
+                        assert!(needed <= wide, "{} needs {needed} of {wide}", what(i));
+                    }
+                    if let (Some(_), Some(r)) = (l.preview, &snap.latest) {
+                        assert!(c.text_width(&r.title, ui(12.5, 400)) <= l.title.right - l.title.left, "{} at {scale}", r.title);
+                        assert!(l.items.iter().filter(|i| i.kind == Kind::Link).all(|i| i.rect.top >= l.title.bottom), "links under the title");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Neither a shortcut, nor what is possible at the moment, nor a low screen moves a command.
+    #[test]
+    fn commands_keep_their_places() {
+        let order = |snap: &TrayMenuSnapshot, room: i32| -> Vec<(usize, i32)> {
+            let l = Layout::new(snap, true, 1.0, room);
+            l.items.iter().filter(|i| i.in_drawer()).map(|i| (i.cmd, i.rect.top)).collect()
+        };
+        let usual = order(&snap(), 2000);
+        for snap in [
+            with_long_shortcuts(),
+            TrayMenuSnapshot { has_last_region: false, has_last_recording_area: false, ..snap() },
+            TrayMenuSnapshot { scrolling_now: Some(false), ..snap() },
+        ] {
+            assert_eq!(order(&snap, 2000), usual);
+        }
+        assert_eq!(order(&snap(), 552), usual);
+        // While something is recorded, annotated capture has no place above the list: it goes first.
+        let recorded: Vec<usize> = order(&TrayMenuSnapshot { recording: recording(false), ..snap() }, 2000).iter().map(|c| c.0).collect();
+        assert_eq!(recorded[0], CMD_CAPTURE_ANNOTATE);
+        assert!(recorded[1..].iter().zip(&usual).all(|(now, before)| *now == before.0));
+    }
+
+    #[test]
+    fn on_a_low_screen_the_list_scrolls_and_every_command_comes_into_view() {
+        let mut menu = TrayMenu::new(HWND::default()).unwrap();
+        for scale in [1.0, 1.5, 2.0] {
+            for dip in [480.0, 520.0, 552.0] {
+                let room = (dip * scale) as i32;
+                menu.render_for_test(snap(), true, scale, room).unwrap();
+                let m = &mut *menu.inner;
+                assert!(m.layout.height <= room, "{} of {room}", m.layout.height);
+                assert!(m.hidden_rows() > 0 && m.scroll_bar().is_some());
+                let (view, _) = m.layout.drawer.unwrap();
+                m.selected = None;
+                // Once around downwards, once upwards.
+                for delta in [1, -1] {
+                    for _ in 0..m.layout.items.len() {
+                        m.move_selection(delta);
+                        let at = m.selected.unwrap();
+                        let i = &m.layout.items[at];
+                        if i.in_drawer() {
+                            let top = view.top + i.rect.top - m.scrolled;
+                            let bottom = top + i.rect.bottom - i.rect.top;
+                            assert!(top >= view.top && bottom <= view.bottom, "{} at {scale}", i.label);
+                            // The pointer finds the same command there.
+                            assert_eq!(m.hit_test(POINT { x: m.layout.width / 2, y: (top + bottom) / 2 }), Some(at));
+                        }
+                    }
+                }
+                m.scroll_to(i32::MAX);
+                assert_eq!(m.scrolled, m.hidden_rows());
+                m.scroll_to(-5);
+                assert_eq!(m.scrolled, 0);
+            }
+        }
     }
 
     #[test]

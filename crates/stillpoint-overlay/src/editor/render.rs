@@ -308,16 +308,20 @@ impl EditorState {
         let dst = on_screen(self.view());
         unsafe {
             ctx.PushAxisAlignedClip(&dst, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            let how = if self.zoom >= 2.0 {
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+            } else if self.zoom < 1.0 {
+                // Smooths small pictures of large screens, where plain linear drops lines.
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+            } else {
+                D2D1_INTERPOLATION_MODE_LINEAR
+            };
             if let Some(bmp) = self.clip.as_ref().map_or(gpu.image_bitmap.as_ref(), |c| c.bitmap()) {
-                let how = if self.zoom >= 2.0 {
-                    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-                } else if self.zoom < 1.0 {
-                    // Smooths small pictures of large screens, where plain linear drops lines.
-                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
-                } else {
-                    D2D1_INTERPOLATION_MODE_LINEAR
-                };
                 ctx.DrawBitmap(bmp, Some(&whole), 1.0, how, None, None);
+            } else if let (Some(tiles), Some(image)) = (&gpu.tiles, &self.image) {
+                let stage = area(self.layout.stage);
+                let visible = D2D_RECT_F { left: dst.left.max(stage.left), top: dst.top.max(stage.top), right: dst.right.min(stage.right), bottom: dst.bottom.min(stage.bottom) };
+                tiles.draw(gpu, image, (ox, oy), self.zoom, visible, how);
             }
         }
         let draft = self.current_draft_item();
@@ -349,6 +353,11 @@ impl EditorState {
         }
         unsafe { ctx.PopAxisAlignedClip() };
 
+        if let Some(b) = self.scroll_bar() {
+            let line = |(top, bottom): (f32, f32), wide: f32| D2D_RECT_F { left: b.x - p.u(wide), top, right: b.x + p.u(wide), bottom };
+            p.fill(line(b.track, 3.5), 3.5, &p.b.halo);
+            p.fill(line(b.thumb, 3.5), 3.5, if matches!(self.drag, CanvasDrag::ScrollBar { .. }) { &p.b.accent } else { &p.b.white });
+        }
         // Outside the clip, so that frames at the edge of the picture stay whole.
         if let Some(c) = crop {
             self.draw_crop_frame(p, c);

@@ -20,6 +20,7 @@ mod source;
 mod still;
 mod timeline;
 mod voice;
+mod window;
 
 pub mod finish;
 #[doc(hidden)]
@@ -34,6 +35,7 @@ pub use preview::first_picture;
 pub use sound::{Levels, SoundSource};
 pub use source::{Picture, Source};
 pub use still::{Look, find_still};
+pub use window::{Pixels, WindowPart};
 pub use voice::{Heard, Voice};
 pub use session::{Control, Limits, Outcome, Prepared, disk_free_mb, file_limit_mb};
 

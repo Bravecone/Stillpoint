@@ -45,7 +45,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device,
     ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
@@ -87,6 +87,25 @@ pub use record_bar::{RecordChip, RecordMode, RecordingBar};
 pub use editor::{
     EditorLaunchOptions, OpenEditor, open_editors, run_editor_workflow_self_test, run_image_editor,
 };
+
+/// The graphics card. Without one, Windows answers with its software renderer, which rounds
+/// differently. Tests use that one everywhere with `STILLPOINT_TEST_SOFTWARE_GRAPHICS=1`.
+pub(crate) fn driver_type() -> D3D_DRIVER_TYPE {
+    #[cfg(test)]
+    if std::env::var_os("STILLPOINT_TEST_SOFTWARE_GRAPHICS").is_some() {
+        return windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+    }
+    D3D_DRIVER_TYPE_HARDWARE
+}
+
+/// Whether Windows draws with the processor, as on a computer without a graphics card. By the
+/// numbers of the "Microsoft Basic Render Driver": where it also serves the screen, it does not
+/// have `DXGI_ADAPTER_FLAG_SOFTWARE`.
+#[cfg(test)]
+pub(crate) fn is_software(device: &ID3D11Device) -> bool {
+    let about = unsafe { device.cast::<IDXGIDevice>().unwrap().GetAdapter().unwrap().GetDesc() }.unwrap();
+    (about.VendorId, about.DeviceId) == (0x1414, 0x8c)
+}
 
 /// Whether a capture overlay is showing on the caller's desktop.
 pub fn capture_in_progress() -> bool {
@@ -141,6 +160,8 @@ pub struct OverlayOptions {
     pub default_redaction_mode: Option<String>,
     /// Choose what to record instead of taking a screenshot.
     pub recording: Option<RecordingBar>,
+    /// Mark the area for a scrolling capture instead of taking a screenshot.
+    pub scrolling: bool,
     /// Starts with this area selected.
     pub preselected: Option<Rect>,
     /// Keeps the overlay out of screen captures, so that a running recording goes on showing
@@ -164,6 +185,7 @@ impl Default for OverlayOptions {
             default_highlight_width_px: None,
             default_redaction_mode: None,
             recording: None,
+            scrolling: false,
             preselected: None,
             hide_from_capture: false,
         }
@@ -207,7 +229,7 @@ impl D2DRenderer {
                 unsafe {
                     D3D11CreateDevice(
                         None,
-                        D3D_DRIVER_TYPE_HARDWARE,
+                        driver_type(),
                         windows::Win32::Foundation::HMODULE::default(),
                         D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                         None,
@@ -869,6 +891,8 @@ impl D2DRenderer {
                 let record_hint = ui.recording.as_ref().map(|r| r.hint());
                 let hint_txt = if let Some(hint) = &record_hint {
                     hint
+                } else if ui.scrolling {
+                    "Scrolling capture  ·  Drag over the part that scrolls  ·  Click: Window  ·  [Tab] Cycle  ·  [M] Magnifier  ·  [Esc] Cancel"
                 } else if annotate_mode {
                     "Click: Window  ·  Drag: Region  ·  [Space] Quick  ·  [Tab] Cycle  ·  [M] Magnifier  ·  [Esc] Cancel"
                 } else if ui.quick_adjust_mode {
@@ -2337,7 +2361,7 @@ unsafe extern "system" fn overlay_wndproc(
                 if vk == 0x46 && state.ui.recording.is_some() {
                     state.select_whole_screen();
                     repaint(state);
-                } else if vk == VK_SPACE.0 && state.ui.recording.is_some() {
+                } else if vk == VK_SPACE.0 && (state.ui.recording.is_some() || state.ui.scrolling) {
                     return LRESULT(0);
                 } else if vk == VK_SPACE.0 {
                     state.annotate_mode = !state.annotate_mode;
@@ -2654,6 +2678,7 @@ fn new_overlay_state<'a>(
             manual_offset: None,
             hovered_action: None,
             recording: options.recording,
+            scrolling: options.scrolling,
         },
         layout: None,
         edit_drag: EditDrag::None,
@@ -2826,6 +2851,7 @@ pub fn benchmark_overlay_pipeline_hidden(
         manual_offset: None,
         hovered_action: None,
         recording: None,
+        scrolling: false,
     };
     let mut layout = None;
     let t_draw = Instant::now();
@@ -2932,6 +2958,7 @@ pub fn run_quick_adjust_self_test(
             manual_offset: None,
             hovered_action: None,
             recording: None,
+            scrolling: false,
         },
         layout: None,
         edit_drag: EditDrag::None,
@@ -3103,6 +3130,7 @@ mod tests {
             manual_offset: None,
             hovered_action: None,
             recording: None,
+            scrolling: false,
         };
         let mon = Rect::from_xywh(0, 0, 2560, 1440);
         let sel = Rect::from_xywh(400, 300, 800, 500);

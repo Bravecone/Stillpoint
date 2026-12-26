@@ -1,5 +1,13 @@
 use super::*;
 
+use std::borrow::Cow;
+
+/// Left, top, right, and bottom of the pixels that `r` touches.
+fn whole_pixels(img: &BgraImage, r: RectF) -> [u32; 4] {
+    let within = |v: f32, all: u32| v.clamp(0.0, all as f32) as u32;
+    [within(r.left.floor(), img.width), within(r.top.floor(), img.height), within(r.right.ceil(), img.width), within(r.bottom.ceil(), img.height)]
+}
+
 impl EditorState {
     /// Free part of the canvas; a fitted picture stays inside.
     pub(super) fn canvas_rect(&self) -> D2D_RECT_F {
@@ -244,7 +252,15 @@ impl EditorState {
     }
 
     /// Where the upper left corner of the whole picture is in the window.
+    /// Where the picture begins on the screen, always on a whole pixel. Between two pixels, all of
+    /// it would be blurred at 100 %, and enlarged rows would have uneven heights.
     pub(super) fn image_origin(&self) -> (f32, f32) {
+        let (x, y) = self.exact_origin();
+        (x.round(), y.round())
+    }
+
+    /// The same before rounding, so that nothing adds up when one place leads to the next.
+    pub(super) fn exact_origin(&self) -> (f32, f32) {
         let cr = self.canvas_rect();
         let cw = cr.right - cr.left;
         let ch = cr.bottom - cr.top;
@@ -259,12 +275,12 @@ impl EditorState {
 
     pub(super) fn screen_to_img(&self, p: Point) -> PointF {
         let (ox, oy) = self.image_origin();
-        let z = self.zoom.max(0.05);
+        let z = self.zoom.max(0.001);
         PointF::new((p.x as f32 - ox) / z, (p.y as f32 - oy) / z)
     }
 
     pub(super) fn fit_to_window(&mut self) {
-        self.auto_fit = true;
+        (self.auto_fit, self.by_width) = (true, false);
         let (w, h) = self.image_dims();
         if w == 0 || h == 0 {
             self.zoom = 1.0;
@@ -277,7 +293,7 @@ impl EditorState {
         let ah = (cr.bottom - cr.top).max(64.0);
         let zx = aw / (w as f32);
         let zy = ah / (h as f32);
-        self.zoom = zx.min(zy).clamp(MIN_ZOOM, 4.0);
+        self.zoom = zx.min(zy).clamp(self.min_zoom(), 4.0);
         // Prefer crisp 100% when close to it, but never push the edges out of view.
         if self.zoom > 0.94 && self.zoom < 1.06 && w as f32 <= aw && h as f32 <= ah {
             self.zoom = 1.0;
@@ -288,15 +304,15 @@ impl EditorState {
 
     /// Zooms so that the point of the picture under `(x, y)` stays there.
     pub(super) fn zoom_at(&mut self, (x, y): (f32, f32), to: f32) {
-        let (ox, oy) = self.image_origin();
+        let (ox, oy) = self.exact_origin();
         // Stops once at 100% on the way past it.
-        let to = if (self.zoom - 1.0) * (to - 1.0) < 0.0 { 1.0 } else { to.clamp(MIN_ZOOM, MAX_ZOOM) };
-        let k = to / self.zoom.max(MIN_ZOOM);
+        let to = if (self.zoom - 1.0) * (to - 1.0) < 0.0 { 1.0 } else { to.clamp(self.min_zoom(), MAX_ZOOM) };
+        let k = to / self.zoom.max(0.001);
         let (nx, ny) = (x - (x - ox) * k, y - (y - oy) * k);
         self.auto_fit = false;
         self.zoom = to;
         (self.pan_x, self.pan_y) = (0.0, 0.0);
-        let (cx, cy) = self.image_origin();
+        let (cx, cy) = self.exact_origin();
         (self.pan_x, self.pan_y) = (nx - cx, ny - cy);
     }
 
@@ -342,7 +358,7 @@ impl EditorState {
                 }
             }
             Content::Recording(clip) => {
-                self.gpu.image_bitmap = None;
+                (self.gpu.image_bitmap, self.gpu.tiles) = (None, None);
                 self.doc = AnnotationDocument::for_recording(clip.length());
                 self.doc.look_at(clip.moment());
                 self.format = ExportFormat::Mp4;
@@ -364,7 +380,7 @@ impl EditorState {
         self.saved_copy_path = None;
         self.has_unsaved_edits = false;
         self.edits_copied = false;
-        self.fit_to_window();
+        self.open_view();
         self.update_window_title();
     }
 
@@ -413,17 +429,19 @@ impl EditorState {
             self.say("Open or paste an image first");
             return;
         };
-        match (flat.encode_png(), flat.build_cf_dib()) {
-            (Ok(png), Ok(dib)) => match write_image_to_clipboard(&png, &dib) {
-                Ok(()) => {
-                    // One picture of a recording does not hold its edits.
-                    self.edits_copied = self.clip.is_none();
-                    let what = if self.clip.is_some() { "Copied this picture" } else if self.crop_removes_pixels() { "Copied the crop" } else { "Copied" };
-                    self.say(format!("{what}, {} × {}", flat.width, flat.height));
-                }
-                Err(e) => self.say(format!("Clipboard error: {e}")),
-            },
-            (Err(e), _) | (_, Err(e)) => self.say(format!("Encode error: {e}")),
+        let (w, h) = (flat.width, flat.height);
+        match copy_image_to_clipboard(&flat) {
+            Ok(()) => {
+                drop(flat);
+                // One picture of a recording does not hold its edits.
+                self.edits_copied = self.clip.is_none();
+                let what = if self.clip.is_some() { "Copied this picture" } else if self.crop_removes_pixels() { "Copied the crop" } else { "Copied" };
+                self.say(format!("{what}, {w} × {h}"));
+            }
+            Err(e) => {
+                drop(flat);
+                self.say(format!("Clipboard error: {e}"));
+            }
         }
     }
 
@@ -490,7 +508,10 @@ impl EditorState {
         let Some(flat) = self.export_image() else {
             return;
         };
-        match flat.save_to_file(path) {
+        let (w, h) = (flat.width, flat.height);
+        let saved = flat.save_to_file(path);
+        drop(flat);
+        match saved {
             Ok(bytes_len) => {
                 // The file now holds the cropped image, so make the editor match it. A
                 // cancelled dialog or failed save leaves the selection adjustable.
@@ -509,7 +530,7 @@ impl EditorState {
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("image");
-                let size = format!("{} × {}, {} KB", flat.width, flat.height, bytes_len.div_ceil(1024));
+                let size = format!("{w} × {h}, {} KB", bytes_len.div_ceil(1024));
                 self.say(if overwrote_original {
                     format!("Replaced {fname}: {size}")
                 } else {
@@ -611,9 +632,9 @@ impl EditorState {
 
     /// The picture as it is saved or copied, in the chosen size. Made smaller only after
     /// everything is drawn into it, so hidden pixels cannot shine through.
-    pub(super) fn export_image(&self) -> Option<BgraImage> {
+    pub(super) fn export_image(&self) -> Option<Cow<'_, BgraImage>> {
         let flat = self.flatten_for_export()?;
-        if self.export_percent == 100 { Some(flat) } else { Some(flat.reduced_to(self.export_percent)) }
+        if self.export_percent == 100 { Some(flat) } else { Some(Cow::Owned(flat.reduced_to(self.export_percent))) }
     }
 
     /// Size of the picture [`Self::export_image`] makes.
@@ -629,7 +650,8 @@ impl EditorState {
     /// Flattened image for file and clipboard output. While a crop is being adjusted this
     /// is exactly the highlighted region, so exports never contain pixels the user has
     /// visibly cropped away. Editor state is left untouched.
-    pub(super) fn flatten_for_export(&self) -> Option<BgraImage> {
+    /// Without marks and crop it is the picture itself and not another copy.
+    pub(super) fn flatten_for_export(&self) -> Option<Cow<'_, BgraImage>> {
         let still;
         let img = match (&self.image, &self.clip) {
             (Some(img), _) => img,
@@ -640,10 +662,18 @@ impl EditorState {
             (None, None) => return None,
         };
         if let Some(r) = self.crop_region().or(self.doc.frame()).filter(|r| !self.is_full_image(*r)) {
-            let (img, doc) = self.cropped_state(img, r)?;
-            return Some(flatten_annotations_high_quality(&img, &doc));
+            let whole = img;
+            let (img, doc) = self.cropped_state(whole, r)?;
+            return Some(Cow::Owned(match flatten_onto(img, &doc) {
+                Ok(done) => done,
+                Err(_) => flatten_annotations(&self.cropped_state(whole, r)?.0, &doc),
+            }));
         }
-        Some(flatten_annotations_high_quality(img, &self.doc_now()))
+        let doc = self.doc_now();
+        match &self.image {
+            Some(img) if doc.is_empty() => Some(Cow::Borrowed(img)),
+            _ => Some(Cow::Owned(flatten_annotations_high_quality(img, &doc))),
+        }
     }
 
     /// The document for one picture. Of a recording, only the marks that are there now.
@@ -656,10 +686,7 @@ impl EditorState {
 
     /// Image and annotations as they would be after cropping to `r`.
     fn cropped_state(&self, img: &BgraImage, r: RectF) -> Option<(BgraImage, AnnotationDocument)> {
-        let x0 = r.left.floor().clamp(0.0, img.width as f32) as u32;
-        let y0 = r.top.floor().clamp(0.0, img.height as f32) as u32;
-        let x1 = r.right.ceil().clamp(0.0, img.width as f32) as u32;
-        let y1 = r.bottom.ceil().clamp(0.0, img.height as f32) as u32;
+        let [x0, y0, x1, y1] = whole_pixels(img, r);
         let (cw, ch) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
         if cw == 0 || ch == 0 {
             return None;
@@ -682,12 +709,14 @@ impl EditorState {
         if redo_doc.is_none() {
             self.image_redo.clear();
         }
+        let rest = self.image.as_ref().map(|img| scroll::Rest::new(img, whole_pixels(img, r)));
         self.gpu.upload_image(&cropped);
+        self.image = Some(cropped);
         let mut prev_doc = std::mem::replace(&mut self.doc, redo_doc.unwrap_or(fresh_doc));
         prev_doc.clear_redo();
-        if let Some(prev_img) = self.image.replace(cropped) {
+        if let Some(rest) = rest {
             self.image_undo.push(CropUndo {
-                image: prev_img,
+                rest,
                 doc: prev_doc,
                 rect: r,
             });
@@ -703,7 +732,7 @@ impl EditorState {
         self.view_before_crop = None;
         self.active_tool = ToolKind::Select;
         self.reset_crop();
-        self.fit_to_window();
+        self.open_view();
         self.update_window_title();
     }
 
@@ -731,7 +760,9 @@ impl EditorState {
     pub(super) fn enter_crop(&mut self) {
         self.active_tool = ToolKind::Crop;
         self.reset_crop();
-        if self.auto_fit {
+        if self.is_long() {
+            // As a whole it would be too small to hit a row. It can be scrolled while cropping.
+        } else if self.auto_fit {
             self.fit_to_window();
         } else if !self.image_edges_reachable() {
             self.view_before_crop = Some((self.zoom, self.pan_x, self.pan_y));
@@ -745,7 +776,7 @@ impl EditorState {
         self.active_tool = next_tool;
         self.reset_crop();
         let view = self.view_before_crop.take();
-        if self.auto_fit {
+        if self.auto_fit && !self.is_long() {
             if let Some((zoom, pan_x, pan_y)) = view {
                 self.auto_fit = false;
                 self.zoom = zoom;
@@ -842,8 +873,10 @@ impl EditorState {
             self.mark_edited();
             self.after_frame_change(frame);
         } else if let Some(prev) = self.image_undo.pop() {
-            self.gpu.upload_image(&prev.image);
-            self.image = Some(prev.image);
+            self.image = self.image.take().map(|part| prev.rest.with(&part));
+            if let Some(whole) = &self.image {
+                self.gpu.upload_image(whole);
+            }
             let cropped_doc = std::mem::replace(&mut self.doc, prev.doc);
             self.image_redo.push(CropRedo {
                 rect: prev.rect,

@@ -10,6 +10,7 @@ Please do not describe a security problem in a public issue. Use **Security → 
 |---|---|
 | Network | Not used. The programs have no function for it and load none of Windows' networking libraries themselves; this is checked in the finished programs. Parts of Windows that they use, such as the graphics system, are outside our control |
 | Captures and recordings | Saved in your folder, or in the program's own data folder. Whoever can read that folder, such as a synchronising service, can read them |
+| Scrolling capture | Sends turns of the mouse wheel to the window you chose, and asks it for its scroll position, nothing else. Only that window is captured |
 | Clipboard | Written when you copy, and after a capture if that is switched on. Read only when you paste into the editor |
 | Keyboard | No monitoring. Windows reports only the shortcuts you set |
 | Microphone, computer's sound | Opened only while recording, and only if switched on |

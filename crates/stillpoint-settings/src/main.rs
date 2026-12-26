@@ -236,6 +236,7 @@ fn assign_slot_hotkey(w: &SettingsWindow, slot: i32, value: &str, config_path: &
         5 => w.set_repeat_recording_hotkey(value.into()),
         6 => w.set_quick_admin_hotkey(value.into()),
         7 => w.set_annotate_admin_hotkey(value.into()),
+        8 => w.set_scrolling_hotkey(value.into()),
         _ => {}
     }
     refresh_all_hotkey_statuses(w, config_path);
@@ -490,7 +491,7 @@ fn refresh_all_hotkey_statuses(w: &SettingsWindow, config_path: &Path) {
     let live = load_live_runtime_status(config_path);
     // Name, value, live state, and where the result is shown.
     type Show = fn(&SettingsWindow, slint::SharedString, i32);
-    let slots: [(&str, String, Option<&HotkeySlotStatus>, Show); 8] = [
+    let slots: [(&str, String, Option<&HotkeySlotStatus>, Show); 9] = [
         ("Quick Capture", w.get_quick_hotkey().into(), live.as_ref().map(|s| &s.quick), |w, t, c| {
             w.set_quick_hk_status(t);
             w.set_quick_hk_state(c);
@@ -514,6 +515,10 @@ fn refresh_all_hotkey_statuses(w: &SettingsWindow, config_path: &Path) {
         ("Repeat Recording Area", w.get_repeat_recording_hotkey().into(), live.as_ref().map(|s| &s.repeat_recording), |w, t, c| {
             w.set_repeat_recording_hk_status(t);
             w.set_repeat_recording_hk_state(c);
+        }),
+        ("Scrolling Capture", w.get_scrolling_hotkey().into(), live.as_ref().map(|s| &s.scrolling), |w, t, c| {
+            w.set_scrolling_hk_status(t);
+            w.set_scrolling_hk_state(c);
         }),
         (QUICK_ADMIN_SLOT, w.get_quick_admin_hotkey().into(), live.as_ref().map(|s| &s.quick_admin), |w, t, c| {
             w.set_quick_admin_hk_status(t);
@@ -725,6 +730,7 @@ fn main() {
     ui.set_window_title(format!("{} Settings", version::scoped("Stillpoint")).into());
     ui.set_record_hotkey(cfg.record_hotkey.clone().into());
     ui.set_repeat_recording_hotkey(cfg.repeat_recording_hotkey.clone().unwrap_or_default().into());
+    ui.set_scrolling_hotkey(cfg.scrolling_hotkey.clone().unwrap_or_default().into());
     ui.set_rec_quality(cfg.recording_quality as i32);
     ui.set_rec_format(cfg.recording_format as i32);
     ui.set_rec_fps(if cfg.recording_fps <= 30 { 30 } else { 60 });
@@ -988,7 +994,8 @@ fn main() {
 
         let record_s = w.get_record_hotkey().trim().to_string();
         let repeat_rec_s = w.get_repeat_recording_hotkey().trim().to_string();
-        for (name, value) in [("Record", &record_s), ("Repeat recording area", &repeat_rec_s)] {
+        let scrolling_s = w.get_scrolling_hotkey().trim().to_string();
+        for (name, value) in [("Record", &record_s), ("Repeat recording area", &repeat_rec_s), ("Scrolling capture", &scrolling_s)] {
             if let Some(e) = HotkeySpec::parse(value).err().filter(|_| !value.is_empty()) {
                 w.set_save_banner(format!("{name} hotkey error: {e}").into());
                 return;
@@ -1076,6 +1083,7 @@ fn main() {
             drag_threshold_dip: drag_dip,
             record_hotkey: record_s,
             repeat_recording_hotkey: (!repeat_rec_s.is_empty()).then_some(repeat_rec_s),
+            scrolling_hotkey: (!scrolling_s.is_empty()).then_some(scrolling_s),
             recording_quality: RecordingQuality::ALL[w.get_rec_quality().clamp(0, 2) as usize],
             recording_format: match w.get_rec_format() {
                 1 => RecordingFormat::FullSize,
@@ -1133,6 +1141,7 @@ fn main() {
                         || w.get_repeat_hk_state() == 2
                         || w.get_record_hk_state() == 2
                         || w.get_repeat_recording_hk_state() == 2
+                        || w.get_scrolling_hk_state() == 2
                         || w.get_quick_admin_hk_state() == 2
                         || w.get_annotate_admin_hk_state() == 2;
                     if any_conflict {

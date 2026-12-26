@@ -180,6 +180,7 @@ pub(super) fn create_editor_state(
         pan_x: 0.0,
         pan_y: 0.0,
         auto_fit: true,
+        by_width: false,
         pending_crop: None,
         crop_shape: CropShape::Free,
         crop_region_undo: Vec::new(),
@@ -218,7 +219,7 @@ pub(super) fn create_editor_state(
     if let Some(path) = recording {
         state.load_file_from_path(path);
     }
-    state.fit_to_window();
+    state.open_view();
     state.update_window_title();
     if let Some(problem) = problem {
         state.say(problem);

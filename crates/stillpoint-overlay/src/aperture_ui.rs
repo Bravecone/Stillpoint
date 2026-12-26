@@ -91,6 +91,8 @@ pub struct ApertureVisualState {
     pub hovered_action: Option<ToolbarAction>,
     /// Set while choosing what to record instead of taking a screenshot.
     pub recording: Option<RecordingBar>,
+    /// Marking the area for a scrolling capture
+    pub scrolling: bool,
 }
 
 impl ApertureVisualState {

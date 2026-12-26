@@ -4,6 +4,7 @@ Stillpoint - screenshots and screen recording for Windows
 Start     stillpoint.exe. Its icon appears in the taskbar, perhaps under the arrow ^.
 Capture   PrintScreen, then click a window or drag an area.
 Annotate  Shift+PrintScreen, or "Edit" in the menu of the icon.
+Scroll    "Scrolling Capture" in the menu of the icon makes one picture of a long page.
 Record    Ctrl+PrintScreen. The same shortcut stops and saves the recording.
           If another program uses a shortcut, choose a different one in Settings.
 

@@ -91,7 +91,7 @@ def case(name):
     ROOT=os.path.join(TOP,name); LOCAL=os.path.join(ROOT,"Local"); APPDIR=os.path.join(LOCAL,"Programs","Stillpoint"); DATA=os.path.join(LOCAL,"Stillpoint"); temp=os.path.join(ROOT,"Temp"); os.makedirs(temp)
     for n,v in dict(STILLPOINT_TEST_ISOLATED_ROOT=ROOT,STILLPOINT_TEST_HIDDEN_DESKTOP=NAME,STILLPOINT_TEST_SYNTHETIC_DESKTOP="1",LOCALAPPDATA=LOCAL,APPDATA=os.path.join(ROOT,"Roaming"),TEMP=temp,TMP=temp).items(): os.environ[n]=v
     zipfile.ZipFile(ZIP).extractall(ROOT); PORTABLE=os.path.join(ROOT,"Stillpoint"); EXE=os.path.join(PORTABLE,"stillpoint.exe"); d=os.path.join(PORTABLE,"data"); os.makedirs(os.path.join(d,"captures"))
-    open(os.path.join(d,"config.toml"),"w").write('theme = "dark"\n'+"".join(f'{n} = ""\n' for n in ("quick_capture_hotkey","annotate_capture_hotkey","active_window_hotkey","repeat_region_hotkey","record_hotkey","repeat_recording_hotkey")))
+    open(os.path.join(d,"config.toml"),"w").write('theme = "dark"\n'+"".join(f'{n} = ""\n' for n in ("quick_capture_hotkey","annotate_capture_hotkey","active_window_hotkey","repeat_region_hotkey","record_hotkey","repeat_recording_hotkey","scrolling_hotkey")))
     open(os.path.join(d,"captures","one.png"),"wb").write(b"a capture"); open(os.path.join(d,"captures","two.mp4"),"wb").write(b"a recording"); print("\n"+name)
 def status(): r=script(os.path.join(SCRIPTS,"status.ps1"),"-IsolatedRoot",ROOT); return r.returncode,r.stdout
 def installed(): p=os.path.join(APPDIR,"install-manifest.json"); return json.load(open(p,encoding="utf-8-sig"))["product_version"] if os.path.exists(p) else None

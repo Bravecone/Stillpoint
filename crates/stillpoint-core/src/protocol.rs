@@ -141,6 +141,15 @@ pub enum WorkerRequest {
     },
     /// Puts a saved picture on the clipboard.
     CopyImage { path: String },
+    /// Lets the user mark the area for a scrolling capture; takes no picture.
+    SelectScrolling {
+        delay_ms: u32,
+        show_magnifier: bool,
+        drag_threshold_dip: f32,
+        show_shortcut_hints: bool,
+        dark_theme: Option<bool>,
+        hide_from_capture: bool,
+    },
     /// Lets the user choose what to record; takes no picture.
     SelectRecording {
         options: RecordingOptions,
@@ -215,6 +224,8 @@ pub enum WorkerResponse {
     },
     /// Answer to `CopyImage`.
     Copied,
+    /// The window under the marked area, and the area.
+    ScrollingSelected { window: isize, area: Rect },
     RecordingSelected {
         target: RecordingTarget,
         options: RecordingOptions,

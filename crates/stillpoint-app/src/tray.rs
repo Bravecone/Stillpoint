@@ -22,6 +22,7 @@ use stillpoint_core::recording::{
     FinishedRecording, RecorderCommand, RecorderEvent, RecordingJob, RecordingJournal, RecordingTarget, clock,
 };
 use stillpoint_core::protocol::Preview;
+use stillpoint_core::scrolling::{ScrollCommand, ScrollEvent, ScrollJob};
 use stillpoint_core::{
     ANNOTATE_ADMIN_SLOT, AppConfig, CaptureMode, CaptureTarget, DEFAULT_RECORD_HOTKEY, FALLBACK_RECORD_HOTKEY, HotkeyRuntimeState,
     HotkeySlotStatus, HotkeySpec, QUICK_ADMIN_SLOT, QuickCaptureBehavior, Rect, RuntimeEvent, RuntimeStatus,
@@ -55,14 +56,14 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::icon::{create_recording_icon, create_tray_icon};
 use crate::lifecycle;
-use crate::recorder_host::{HostEvent, RecorderHost};
+use crate::recorder_host::{HostEvent, ProcessHost};
 use crate::toast::{CaptureToast, ToastContent, ToastKind};
 use crate::tray_menu::{
     CMD_CAPTURE_ACTIVE_WIN, CMD_CAPTURE_ALL, CMD_CAPTURE_ANNOTATE, CMD_CAPTURE_DELAY_3S,
     CMD_CAPTURE_MONITOR, CMD_CAPTURE_QUICK, CMD_EDIT_LAST, CMD_EXIT, CMD_OPEN_EDITOR,
     CMD_OPEN_FOLDER, CMD_OPEN_SETTINGS, CMD_REPEAT_REGION, CMD_TOGGLE_AUTOSAVE,
     CMD_PAUSE_RECORDING, CMD_RECORD, CMD_REPEAT_RECORDING, CMD_STOP_RECORDING,
-    CMD_COPY_LAST, CMD_LAST_FOLDER, CMD_PLAY_LAST, CMD_EDIT_RECORDING, CMD_TOGGLE_CLIPBOARD, CMD_TOGGLE_QUICK_BEHAVIOR, LatestResult, RecordingNow,
+    CMD_SCROLLING, CMD_COPY_LAST, CMD_LAST_FOLDER, CMD_PLAY_LAST, CMD_EDIT_RECORDING, CMD_TOGGLE_CLIPBOARD, CMD_TOGGLE_QUICK_BEHAVIOR, LatestResult, RecordingNow,
     TrayMenu, TrayMenuSnapshot,
 };
 
@@ -76,6 +77,8 @@ const WM_TOAST_EDIT_LAST: u32 = WM_APP + 3;
 const WM_TOAST_OPEN_FOLDER: u32 = WM_APP + 4;
 /// Posted by a recorder's reader thread; `WPARAM` names the recorder.
 const WM_RECORDER_EVENT: u32 = WM_APP + 5;
+/// The same from the process of a scrolling capture.
+const WM_SCROLLER_EVENT: u32 = WM_APP + 6;
 /// Sent by `stillpoint-settings.exe` when the user clicks Save & Apply.
 const WM_RELOAD_CONFIG: u32 = WM_APP + 10;
 /// Sent by `stillpoint-settings.exe` from Settings > Advanced > Unload Worker.
@@ -222,17 +225,19 @@ const HK_ACTIVE_WINDOW: i32 = 3;
 const HK_REPEAT_REGION: i32 = 4;
 const HK_RECORD: i32 = 5;
 const HK_REPEAT_RECORDING: i32 = 6;
+const HK_SCROLLING: i32 = 7;
 /// Same action as the ID without this bit, for the optional second shortcut.
 const HK_ADMIN: i32 = 0x100;
 const HK_QUICK_ADMIN: i32 = HK_QUICK | HK_ADMIN;
 const HK_ANNOTATE_ADMIN: i32 = HK_ANNOTATE | HK_ADMIN;
-const ALL_HOTKEYS: [i32; 8] = [
+const ALL_HOTKEYS: [i32; 9] = [
     HK_QUICK,
     HK_ANNOTATE,
     HK_ACTIVE_WINDOW,
     HK_REPEAT_REGION,
     HK_RECORD,
     HK_REPEAT_RECORDING,
+    HK_SCROLLING,
     HK_QUICK_ADMIN,
     HK_ANNOTATE_ADMIN,
 ];
@@ -255,7 +260,7 @@ enum RecordingPhase {
 
 /// The one recording that can run at a time.
 struct ActiveRecording {
-    host: RecorderHost,
+    host: ProcessHost,
     id: usize,
     phase: RecordingPhase,
     /// Length up to `since`, which is when the clock last started.
@@ -280,6 +285,14 @@ impl ActiveRecording {
     fn is_running(&self) -> bool {
         matches!(self.phase, RecordingPhase::Starting | RecordingPhase::Recording | RecordingPhase::Paused)
     }
+}
+
+/// The one scrolling capture that can be open at a time.
+struct ActiveScrolling {
+    host: ProcessHost,
+    id: usize,
+    /// No longer waiting for Start.
+    started: bool,
 }
 
 struct CaptureCompletion {
@@ -308,6 +321,7 @@ struct RegisteredHotkeys {
     repeat_region: HotkeySlotStatus,
     record: HotkeySlotStatus,
     repeat_recording: HotkeySlotStatus,
+    scrolling: HotkeySlotStatus,
     quick_admin: HotkeySlotStatus,
     annotate_admin: HotkeySlotStatus,
     conflict_notes: Vec<String>,
@@ -338,7 +352,8 @@ struct TrayState {
     last_toast_video: Option<PathBuf>,
     recording: Option<ActiveRecording>,
     /// Finishes a recording that was interrupted earlier.
-    recovery: Option<(usize, RecorderHost)>,
+    recovery: Option<(usize, ProcessHost)>,
+    scrolling: Option<ActiveScrolling>,
     recorder_ids: usize,
     last_recording_area: Option<Rect>,
     hotkeys: RegisteredHotkeys,
@@ -515,6 +530,14 @@ fn register_all_hotkeys(hwnd: HWND, config: &AppConfig) -> RegisteredHotkeys {
         &mut claimed,
         &mut conflict_notes,
     );
+    let scrolling = register_single_slot(
+        hwnd,
+        HK_SCROLLING,
+        "Scrolling Capture",
+        config.scrolling_hotkey.as_deref().unwrap_or(""),
+        &mut claimed,
+        &mut conflict_notes,
+    );
     // Optional second shortcuts for administrator windows. Off unless the user set them.
     let quick_admin = register_single_slot(
         hwnd,
@@ -536,6 +559,7 @@ fn register_all_hotkeys(hwnd: HWND, config: &AppConfig) -> RegisteredHotkeys {
     RegisteredHotkeys {
         record,
         repeat_recording,
+        scrolling,
         quick,
         annotate,
         active_window,
@@ -584,6 +608,7 @@ fn publish_runtime_status(state: &TrayState) {
         repeat_region: state.hotkeys.repeat_region.clone(),
         record: state.hotkeys.record.clone(),
         repeat_recording: state.hotkeys.repeat_recording.clone(),
+        scrolling: state.hotkeys.scrolling.clone(),
         quick_admin: state.hotkeys.quick_admin.clone(),
         annotate_admin: state.hotkeys.annotate_admin.clone(),
         worker_summary: build_worker_summary(&state.worker, state.config.worker_idle_timeout_secs),
@@ -901,6 +926,8 @@ fn tray_menu_snapshot(state: &mut TrayState) -> TrayMenuSnapshot {
         repeat_region: state.hotkeys.repeat_region.clone(),
         record: state.hotkeys.record.clone(),
         repeat_recording: state.hotkeys.repeat_recording.clone(),
+        scrolling: state.hotkeys.scrolling.clone(),
+        scrolling_now: state.scrolling.as_ref().map(|s| s.started),
         has_last_recording_area: state.last_recording_area.is_some(),
         recording,
         has_last_region: state.last_region.is_some(),
@@ -978,6 +1005,7 @@ fn note_hotkey(state: &mut TrayState, id: i32) {
         HK_ANNOTATE_ADMIN => &state.hotkeys.annotate_admin,
         HK_RECORD => &state.hotkeys.record,
         HK_REPEAT_RECORDING => &state.hotkeys.repeat_recording,
+        HK_SCROLLING => &state.hotkeys.scrolling,
         _ => &state.hotkeys.repeat_region,
     };
     state.last_hotkey = Some(event_now(slot.normalized_display.clone()));
@@ -1017,11 +1045,13 @@ fn handle_capture_result(state: &mut TrayState, completion: CaptureCompletion) {
         Ok((WorkerResponse::RecordingSelected { target, options, stem }, _, _)) => {
             start_recording(state, target, options, stem);
         }
+        Ok((WorkerResponse::ScrollingSelected { window, area }, _, _)) => start_scrolling(state, window, area),
         Ok((
             WorkerResponse::Captured {
                 rect,
                 width,
                 height,
+                backend,
                 clipboard_ok,
                 clipboard_error,
                 save_error,
@@ -1034,11 +1064,18 @@ fn handle_capture_result(state: &mut TrayState, completion: CaptureCompletion) {
             _spawn_d,
             _recovered,
         )) => {
-            state.last_region = Some(rect);
+            // After scrolling, the place of the area says little.
+            let scrolled = backend == SCROLLING;
+            if !scrolled {
+                state.last_region = Some(rect);
+            }
 
+            let in_editor = open_editor_path.is_some();
             if let Some(editor_file) = open_editor_path {
                 launch_editor_window(state, Some(Path::new(&editor_file)), true, true);
-                return;
+                if !scrolled {
+                    return;
+                }
             }
 
             // Track latest capture for one-click "Edit Last Capture" (from Tray or Toast)
@@ -1133,7 +1170,9 @@ fn handle_capture_result(state: &mut TrayState, completion: CaptureCompletion) {
                     );
                 }
                 (None, None) => {
-                    if !clipboard_ok && saved_path.is_none() {
+                    if in_editor && !clipboard_ok && saved_path.is_none() {
+                        // It is there to see.
+                    } else if !clipboard_ok && saved_path.is_none() {
                         show_toast(
                             state,
                             ToastContent {
@@ -1191,7 +1230,7 @@ fn handle_capture_result(state: &mut TrayState, completion: CaptureCompletion) {
                 state,
                 ToastContent {
                     kind: ToastKind::Error,
-                    title: if stage == "copy" { "Clipboard copy failed".into() } else { format!("Capture failed ({stage})") },
+                    title: if stage == "copy" { "Clipboard copy failed".into() } else if stage == SCROLLING { "Scrolling capture could not start".into() } else { format!("Capture failed ({stage})") },
                     subtitle: message,
                     can_edit: false,
                     folder_path: None,
@@ -1225,10 +1264,10 @@ fn recording_area_path(config_path: &Path) -> PathBuf {
 }
 
 /// Starts a recorder process whose events arrive as `WM_RECORDER_EVENT` with the returned id.
-fn spawn_recorder(state: &mut TrayState) -> Result<(usize, RecorderHost), String> {
+fn spawn_recorder(state: &mut TrayState) -> Result<(usize, ProcessHost), String> {
     state.recorder_ids += 1;
     let (id, hwnd) = (state.recorder_ids, state.hwnd.0 as isize);
-    let host = RecorderHost::start(&state.exe_path, move |event| {
+    let host = ProcessHost::start(&state.exe_path, "--recorder", move |event: HostEvent<RecorderEvent>| {
         let ptr = Box::into_raw(Box::new(event));
         let sent = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_RECORDER_EVENT, WPARAM(id), LPARAM(ptr as isize)) };
         if sent.is_err() {
@@ -1336,6 +1375,107 @@ fn start_recording(
     }
 }
 
+/// `backend` of its result, and the stage of its errors
+const SCROLLING: &str = "scrolling";
+
+/// Lets the user mark an area. While a scrolling capture is open: starts it, or finishes it.
+fn scrolling_capture(state: &mut TrayState, delay_ms: u32) {
+    if let Some(s) = state.scrolling.as_mut() {
+        let _ = s.host.send(&ScrollCommand::Advance);
+        return;
+    }
+    if !begin_worker_request(state, delay_ms) {
+        return;
+    }
+    let c = &state.config;
+    let request = WorkerRequest::SelectScrolling {
+        delay_ms,
+        show_magnifier: c.show_magnifier_by_default,
+        drag_threshold_dip: c.drag_threshold_dip,
+        show_shortcut_hints: c.show_shortcut_hints,
+        dark_theme: dark_theme_override(c.theme),
+        hide_from_capture: is_recording(state),
+    };
+    send_to_worker(state, request);
+}
+
+/// The unfinished picture of a scrolling capture that ended unexpectedly: of one process, or all.
+fn remove_scrolling_leftovers(cache: &Path, pid: Option<u32>) {
+    let begins = pid.map_or("scroll_".into(), |pid| format!("scroll_{pid}_"));
+    for file in std::fs::read_dir(cache.with_file_name("handoff")).into_iter().flatten().flatten() {
+        if file.file_name().to_string_lossy().starts_with(&begins) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+fn start_scrolling(state: &mut TrayState, window: isize, area: Rect) {
+    state.recorder_ids += 1;
+    let (id, hwnd) = (state.recorder_ids, state.hwnd.0 as isize);
+    let host = ProcessHost::start(&state.exe_path, "--scroller", move |event: HostEvent<ScrollEvent>| {
+        let ptr = Box::into_raw(Box::new(event));
+        let sent = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_SCROLLER_EVENT, WPARAM(id), LPARAM(ptr as isize)) };
+        if sent.is_err() {
+            drop(unsafe { Box::from_raw(ptr) });
+        }
+    });
+    let c = &state.config;
+    let job = ScrollJob {
+        window,
+        area,
+        folder: state.ephemeral_cache_path.with_file_name("handoff").display().to_string(),
+        cache: state.ephemeral_cache_path.display().to_string(),
+        clipboard_enabled: c.clipboard_enabled,
+        auto_save_dir: c.auto_save_enabled.then(|| c.effective_capture_dir(&state.config_path).display().to_string()),
+        filename_prefix: c.filename_prefix.clone(),
+        filename_pattern: c.filename_pattern.clone(),
+        dark_theme: dark_theme_override(c.theme),
+    };
+    let started = host.and_then(|mut host| host.send(&ScrollCommand::Start { job: Box::new(job) }).map(|()| host));
+    match started {
+        Ok(host) => state.scrolling = Some(ActiveScrolling { host, id, started: false }),
+        Err(e) => recording_toast(state, ToastKind::Error, "Scrolling capture could not start", e),
+    }
+}
+
+fn handle_scroller_event(state: &mut TrayState, id: usize, event: HostEvent<ScrollEvent>) {
+    if state.scrolling.as_ref().is_none_or(|s| s.id != id) {
+        return; // its outcome is known already
+    }
+    let event = match event {
+        HostEvent::Says(ScrollEvent::Started) => {
+            if let Some(s) = state.scrolling.as_mut() {
+                s.started = true;
+            }
+            return update_tray_menu(state);
+        }
+        HostEvent::Says(e) => e,
+        HostEvent::Gone => {
+            if let Some(s) = &state.scrolling {
+                remove_scrolling_leftovers(&state.ephemeral_cache_path, Some(s.host.pid()));
+            }
+            ScrollEvent::Failed { message: "It ended unexpectedly. Nothing was saved.".into() }
+        }
+    };
+    // The process scrolls back now, and then ends by itself.
+    state.scrolling = None;
+    match event {
+        ScrollEvent::Captured { result, note } => {
+            handle_capture_result(state, CaptureCompletion { response: Ok((*result, Duration::ZERO, false)) });
+            if let Some(note) = note {
+                recording_toast(state, ToastKind::Warning, "About this scrolling capture", note);
+            }
+        }
+        ScrollEvent::Failed { message } => {
+            state.last_failure = Some(event_now(format!("{SCROLLING}: {message}")));
+            publish_runtime_status(state);
+            recording_toast(state, ToastKind::Error, "Scrolling capture failed", message);
+        }
+        ScrollEvent::Cancelled | ScrollEvent::Started => {}
+    }
+    update_tray_menu(state);
+}
+
 fn pause_or_resume(state: &mut TrayState) {
     if let Some(r) = state.recording.as_mut().filter(|r| r.is_running()) {
         let paused = r.phase == RecordingPhase::Paused;
@@ -1376,13 +1516,13 @@ fn end_recording(state: &mut TrayState) {
     update_tray_menu(state);
 }
 
-fn handle_recorder_event(state: &mut TrayState, id: usize, event: HostEvent) {
+fn handle_recorder_event(state: &mut TrayState, id: usize, event: HostEvent<RecorderEvent>) {
     let recovering = state.recovery.as_ref().is_some_and(|r| r.0 == id);
     if !recovering && state.recording.as_ref().is_none_or(|r| r.id != id) {
         return; // of a recorder that is no longer of interest
     }
     let event = match event {
-        HostEvent::Recorder(e) => e,
+        HostEvent::Says(e) => e,
         HostEvent::Gone if recovering => {
             state.recovery = None;
             return recover_interrupted(state); // there may be another one
@@ -1586,6 +1726,7 @@ unsafe extern "system" fn tray_wndproc(
                         }
                     }
                     HK_RECORD => toggle_recording(state, None, 0),
+                    HK_SCROLLING => scrolling_capture(state, 0),
                     HK_REPEAT_RECORDING => {
                         let area = state.last_recording_area;
                         toggle_recording(state, area, 0)
@@ -1656,6 +1797,7 @@ unsafe extern "system" fn tray_wndproc(
                         3000,
                     ),
                     CMD_RECORD => toggle_recording(state, None, 120),
+                    CMD_SCROLLING => scrolling_capture(state, 120),
                     CMD_REPEAT_RECORDING => {
                         let area = state.last_recording_area;
                         toggle_recording(state, area, 120)
@@ -1705,8 +1847,13 @@ unsafe extern "system" fn tray_wndproc(
                 LRESULT(0)
             }
             WM_RECORDER_EVENT => {
-                let event = unsafe { Box::from_raw(lparam.0 as *mut HostEvent) };
+                let event = unsafe { Box::from_raw(lparam.0 as *mut HostEvent<RecorderEvent>) };
                 handle_recorder_event(state, wparam.0, *event);
+                LRESULT(0)
+            }
+            WM_SCROLLER_EVENT => {
+                let event = unsafe { Box::from_raw(lparam.0 as *mut HostEvent<ScrollEvent>) };
+                handle_scroller_event(state, wparam.0, *event);
                 LRESULT(0)
             }
             WM_TOAST_EDIT_LAST if state.last_toast_video.is_some() => {
@@ -1940,7 +2087,8 @@ pub fn health_report() -> (serde_json::Value, bool) {
         "tray_icon": tray_icon,
         "version": version::DISPLAY_VERSION,
         "editors": editors,
-        "capturing": stillpoint_overlay::capture_in_progress() || crate::recorder_ui::recording_in_progress(),
+        "capturing": stillpoint_overlay::capture_in_progress() || crate::recorder_ui::recording_in_progress()
+            || crate::scroller_ui::scrolling_in_progress(),
     });
     (report, healthy)
 }
@@ -1981,6 +2129,8 @@ pub fn run_tray_host(portable_mode: bool) -> Result<(), TrayError> {
     }
     lifecycle::begin(config_path.parent().unwrap_or(exe_dir), replaced);
     let ephemeral_cache_path = AppConfig::ephemeral_last_capture_path(&config_path);
+    // Only one tray host runs, so nobody is working on them.
+    remove_scrolling_leftovers(&ephemeral_cache_path, None);
     let (config, cfg_warn) = AppConfig::load_or_default(&config_path);
     if cfg_warn.is_some() {
         lifecycle::problem("settings_not_read_completely");
@@ -2069,6 +2219,7 @@ pub fn run_tray_host(portable_mode: bool) -> Result<(), TrayError> {
         last_toast_video: None,
         recording: None,
         recovery: None,
+        scrolling: None,
         recorder_ids: 0,
         last_recording_area,
         hotkeys,
@@ -2129,6 +2280,8 @@ pub fn run_tray_host(portable_mode: bool) -> Result<(), TrayError> {
         // A recording in progress is saved by the recorder itself once we are gone.
         end_recording(&mut state);
         state.recovery = None;
+        // Without us, an open scrolling capture is given up.
+        state.scrolling = None;
         let _ = DestroyIcon(icon);
         let _ = DestroyWindow(hwnd);
 

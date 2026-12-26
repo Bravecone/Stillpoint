@@ -93,10 +93,10 @@ def flyout(name,*keys):
     if not h: return None
     for vk in keys: key(h,vk)
     time.sleep(.2); out=shot(h,os.path.join(OUT,f"flyout-{name}.png")); hidden=excluded(h); key(h,0x1B); return *out,hidden
-def colours(p,box=(18,222,102,272)):
+def colours(p,box=(18,214,102,264)):
     """How many colours the place of the preview has; in units of 1/96 inch."""
     if not p: return 0
-    w,h,raw=p[:3]; z=w/304; x0,y0,x1,y1=[int(v*z) for v in box]
+    w,h,raw=p[:3]; z=w/328; x0,y0,x1,y1=[int(v*z) for v in box]
     return len({raw[(y*w+x)*4:(y*w+x)*4+3] for y in range(y0,min(y1,h)) for x in range(x0,x1)})
 try:
     tray=start(EXE); find_tray=lambda: next((h for h in (u.FindWindowW(c,None) for c in ("StillpointTrayHostClass-recording-dev","StillpointTrayHostClass")) if h),None)

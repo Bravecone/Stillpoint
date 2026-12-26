@@ -313,14 +313,13 @@ pub(super) unsafe extern "system" fn editor_wndproc(
                 let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
                 if w > 0 && h > 0 {
                     st.menu = Menu::None;
+                    let row = st.first_row();
                     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
                     st.scale = dpi as f32 / 96.0;
                     if let Err(e) = st.gpu.resize(w, h) {
                         st.say(e);
                     }
-                    if st.auto_fit {
-                        st.fit_to_window();
-                    }
+                    st.refit(row);
                     st.render();
                 }
                 LRESULT(0)
@@ -360,6 +359,8 @@ pub(super) unsafe extern "system" fn editor_wndproc(
                 {
                     if is_space_down() {
                         IDC_SIZEALL
+                    } else if st.scroll_bar_at(p).is_some() {
+                        IDC_ARROW
                     } else if st.active_tool == ToolKind::Crop {
                         match st.crop_hit_at(p) {
                             CropHit::Resize(hk) => handle_cursor(hk),
@@ -443,6 +444,11 @@ pub(super) unsafe extern "system" fn editor_wndproc(
                             st.pan_y += (p.y - *last_y) as f32;
                             *last_x = p.x;
                             *last_y = p.y;
+                            dirty = true;
+                        }
+                        CanvasDrag::ScrollBar { last_y } => {
+                            let dy = p.y - std::mem::replace(last_y, p.y);
+                            st.drag_scroll_bar(dy as f32);
                             dirty = true;
                         }
                         CanvasDrag::DragSizeSlider {
@@ -651,6 +657,13 @@ pub(super) unsafe extern "system" fn editor_wndproc(
                     return LRESULT(0);
                 }
 
+                if let Some(bar) = st.scroll_bar_at(p) {
+                    unsafe { SetCapture(hwnd) };
+                    st.grab_scroll_bar(bar, p.y);
+                    st.render();
+                    return LRESULT(0);
+                }
+
                 // A mark belongs to a picture that stands still.
                 st.pause();
                 let img_pt = st.screen_to_img(p);
@@ -786,6 +799,10 @@ pub(super) unsafe extern "system" fn editor_wndproc(
                     } else if st.layout.strip.is_some_and(|s| s.panel.contains(p.x, p.y)) {
                         let far = if is_shift_down() { clip::SECOND } else { clip::SECOND / 10 };
                         st.step_time(if delta < 0 { far } else { -far });
+                    } else if !st.point_in_chrome(p) && st.is_long() && wparam.0 & MK_CONTROL == 0 {
+                        // Like a page. With Ctrl it zooms, as everywhere else.
+                        st.menu = Menu::None;
+                        st.scroll_by(-delta as f32 * st.scale);
                     } else if !st.point_in_chrome(p) {
                         st.menu = Menu::None;
                         st.zoom_at((p.x as f32, p.y as f32), st.zoom * (delta as f32 / 500.0).exp());
@@ -893,6 +910,11 @@ pub(super) unsafe extern "system" fn editor_wndproc(
                         }
                         _ => {}
                     }
+                    st.render();
+                    return LRESULT(0);
+                }
+
+                if st.scroll_key(VIRTUAL_KEY(vk)) {
                     st.render();
                     return LRESULT(0);
                 }

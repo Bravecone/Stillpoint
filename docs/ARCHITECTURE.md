@@ -9,6 +9,7 @@ Stillpoint is written in Rust and uses Windows directly: Direct3D 11, Direct2D, 
 | `stillpoint.exe` | The tray program: icon, menu, shortcuts, notifications. About 5 MB | Never |
 | `stillpoint.exe --worker` | Screenshots: capture, selection, annotation in place. Starts on demand, ends when idle | Yes |
 | `stillpoint.exe --recorder` | One recording | Yes |
+| `stillpoint.exe --scroller` | One scrolling capture | Yes |
 | `stillpoint.exe --editor` | One editor window | Yes |
 | `stillpoint-settings.exe` | While Settings is open | No |
 
@@ -27,10 +28,11 @@ crates/
 ├── stillpoint-annotate/   Marks, undo and redo, hiding, crop, kept parts
 ├── stillpoint-overlay/    Selection, toolbar, recording bar, editor
 ├── stillpoint-record/     Recording, reading, cutting, exporting
+├── stillpoint-scroll/     Joining the pictures of a scrolling capture
 ├── stillpoint-ipc/        Named pipe between tray program and worker
 ├── stillpoint-setup/      Installing, updating, going back, removing
 ├── stillpoint-settings/   stillpoint-settings.exe
-└── stillpoint-app/        stillpoint.exe: tray, worker, recorder, command line
+└── stillpoint-app/        stillpoint.exe: tray, worker, recorder, scroller, command line
 ```
 
 ## Screenshots
@@ -44,6 +46,28 @@ The screen is frozen first, and the selection happens on the frozen picture.
 All coordinates are physical pixels.
 
 **Limits set by Windows.** Protected videos, windows excluded from capture, the UAC prompt, and the lock screen are not captured, and Stillpoint does not try to. Windows of administrator programs can be captured, but [shortcuts are limited there](HOTKEYS.md).
+
+## Scrolling capture
+
+The worker selects the area. Then a process of its own (`--scroller`) shows the control bar, scrolls, joins, and writes the picture; the tray program treats it like every other capture.
+
+| Part | Choice | Why |
+|---|---|---|
+| Pictures | Windows Graphics Capture of the one window | The control bar and windows in front are not in it |
+| Scrolling | Wheel messages to the window under the area | No simulated input: pointer, keyboard, and focus stay with the user |
+| Position | UI Automation, only the scroll position | Finds the end and the way back. Never read: text or names |
+| Joining | `stillpoint-scroll`, without any Windows code | Can be tested exactly, with invented pages and a clock of its own |
+| File | Finished rows go into a PNG at once | About 2.5 heights of the area stay in memory |
+
+**A wrong picture is worse than none.** So:
+
+- The distance comes from the pictures: edges in cells of 8 × 1 pixels vote for it, and then everything visible has to agree. If two distances are possible, neither is taken.
+- The scroll position decides only where the pictures say nothing, such as in an empty stretch, and only if it agreed with them before. What is left out of the comparison there must have proven that it stays in place, like a header.
+- A header or footer that lets the page shine through looks different in every picture. It is left out of the comparison only with proof: edges on it that stayed, up to the border of the picture, and a clear end. What remains then has to agree more strictly than usual, and there has to be more of it.
+- A window can be read in the middle of drawing, with one part further than the rest. While the user scrolls, a picture therefore counts only if the next one agrees with all of it.
+- What does not fit is tried again, first later, then with smaller steps, and then from the last good place one notch at a time. After a limited number of tries the capture stops and says why; what was joined until then can be kept.
+
+Rows change after they were joined only if something had covered them, or loaded late. The limits are 60,000 rows and 120 million pixels.
 
 ## Recording
 
@@ -70,6 +94,8 @@ Pictures and recordings share one editor and one document: marks, crop, and one 
 | `viewfinder.rs`, `render.rs`: layout and drawing | `source.rs`, `hear.rs`: any picture and any stretch of sound |
 | `logic.rs`, `input.rs`: tools, keyboard, mouse | `clip.rs`: film strip and playing |
 | `d2d_draw.rs`: marks in the result | `export.rs`, `gif.rs`, `still.rs`: saving, GIF, finding still parts |
+
+Graphics cards take pictures up to 16,384 pixels. Higher ones are drawn and exported in tiles (`tiles.rs`), and only the visible ones are on the graphics card.
 
 **Rules for saving**
 

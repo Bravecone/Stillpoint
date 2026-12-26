@@ -8,6 +8,7 @@ quick_capture_hotkey = "PrintScreen"
 annotate_capture_hotkey = "Shift+PrintScreen"
 # active_window_hotkey = "Alt+PrintScreen"
 # repeat_region_hotkey = "Ctrl+Shift+R"
+# scrolling_hotkey = "Ctrl+Shift+S"
 
 clipboard_enabled = true
 auto_save_enabled = false

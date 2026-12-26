@@ -9,6 +9,8 @@ pub(super) struct EditorGpu {
     pub(super) swap_chain: IDXGISwapChain1,
     pub(super) target_bitmap: Option<ID2D1Bitmap1>,
     pub(super) image_bitmap: Option<ID2D1Bitmap1>,
+    /// Instead of it, for a picture that is too large for one texture
+    pub(super) tiles: Option<tiles::Tiles>,
     pub(super) dwrite: IDWriteFactory,
     pub(super) round_stroke: Option<ID2D1StrokeStyle>,
     pub(super) width: u32,
@@ -22,7 +24,7 @@ impl EditorGpu {
         let mut create = |flags| unsafe {
             D3D11CreateDevice(
                 None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                crate::driver_type(),
                 windows::Win32::Foundation::HMODULE::default(),
                 flags,
                 None,
@@ -97,6 +99,7 @@ impl EditorGpu {
             swap_chain,
             target_bitmap: None,
             image_bitmap: None,
+            tiles: None,
             dwrite,
             round_stroke,
             width: rw,
@@ -230,11 +233,22 @@ impl EditorGpu {
     }
 
     pub(super) fn upload_image(&mut self, img: &BgraImage) {
-        self.image_bitmap = self.bitmap_of(img);
+        self.image_bitmap = (img.width.max(img.height) <= tiles::MOST).then(|| self.bitmap_of(img)).flatten();
+        // Also if the graphics card has no room for all of it at once.
+        self.tiles = self.image_bitmap.is_none().then(Default::default);
     }
 
     pub(super) fn bitmap_of(&self, img: &BgraImage) -> Option<ID2D1Bitmap1> {
         if img.width == 0 || img.height == 0 || img.bgra.len() < (img.width as usize) * (img.height as usize) * 4 {
+            return None;
+        }
+        self.bitmap_from((img.width, img.height), &img.bgra, img.width * 4)
+    }
+
+    /// `px` starts at the first pixel; `pitch` bytes further on, the next row begins.
+    pub(super) fn bitmap_from(&self, (width, height): (u32, u32), px: &[u8], pitch: u32) -> Option<ID2D1Bitmap1> {
+        let needed = (height as usize).checked_sub(1)? * pitch as usize + width as usize * 4;
+        if width == 0 || px.len() < needed {
             return None;
         }
         let props = D2D1_BITMAP_PROPERTIES1 {
@@ -247,7 +261,7 @@ impl EditorGpu {
             bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
             ..Default::default()
         };
-        let size = D2D_SIZE_U { width: img.width, height: img.height };
-        unsafe { self.ctx.CreateBitmap(size, Some(img.bgra.as_ptr() as *const c_void), img.width * 4, &props).ok() }
+        let size = D2D_SIZE_U { width, height };
+        unsafe { self.ctx.CreateBitmap(size, Some(px.as_ptr() as *const c_void), pitch, &props).ok() }
     }
 }

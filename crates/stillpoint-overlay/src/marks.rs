@@ -142,7 +142,7 @@ impl VideoMarks {
                 c.Clear(Some(&D2D1_COLOR_F::default()));
                 // Coloured edges of letters need to know what is behind them.
                 c.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                draw_marks(&self.factory, c, &self.dwrite, stroke.as_ref(), doc, size);
+                draw_marks(&self.factory, c, &self.dwrite, stroke.as_ref(), doc, size, (0.0, 0.0));
                 Ok(())
             })?;
             if !hidden.is_empty() {

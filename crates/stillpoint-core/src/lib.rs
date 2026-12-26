@@ -12,6 +12,7 @@ pub mod hotkey_spec;
 pub mod naming;
 pub mod protocol;
 pub mod recording;
+pub mod scrolling;
 pub mod version;
 
 pub use config::{

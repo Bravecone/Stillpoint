@@ -46,6 +46,17 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// The ground of a chosen row: the panel with a little of the accent.
+    pub fn chosen(&self) -> Rgb {
+        let mix = |shift: u32| {
+            let (a, b) = ((self.panel >> shift & 0xff) as f32, (self.accent >> shift & 0xff) as f32);
+            ((a + (b - a) * 0.17).round() as u32) << shift
+        };
+        mix(16) | mix(8) | mix(0)
+    }
+}
+
 pub fn colorref(c: Rgb) -> COLORREF {
     COLORREF((c & 0xff) << 16 | c & 0xff00 | c >> 16)
 }
@@ -118,6 +129,29 @@ impl Canvas {
         }
     }
 
+    /// Puts a part of another picture here: `part.top` of it at the place `(x, y)`.
+    pub fn put(&mut self, other: &mut Canvas, part: RECT, (x, y): (i32, i32)) {
+        let (from_width, width) = (other.width as usize, self.width as usize);
+        let height = (part.bottom.min(other.height) - part.top).min(self.height - y).max(0) as usize;
+        let across = (part.right.min(other.width) - part.left).min(self.width - x).max(0) as usize * 4;
+        let (from, to) = (other.pixels(), self.pixels());
+        for row in 0..height {
+            let a = ((part.top as usize + row) * from_width + part.left as usize) * 4;
+            let b = ((y as usize + row) * width + x as usize) * 4;
+            to[b..b + across].copy_from_slice(&from[a..a + across]);
+        }
+    }
+
+    /// Lets the picture run out into `color` between two rows; `down` is the end that stays.
+    pub fn fade(&mut self, r: RECT, color: Rgb, down: bool) {
+        let (w, h, rows) = (self.width, self.height, (r.bottom - r.top).max(1));
+        let pixels = self.pixels();
+        for (y, x) in (r.top..r.bottom).flat_map(|y| (r.left..r.right).map(move |x| (y, x))) {
+            let at = (y - r.top) as f32 / rows as f32;
+            Self::mix(pixels, w, h, (x, y), color, 0.92 * if down { 1.0 - at } else { at });
+        }
+    }
+
     pub fn show(&self, target: HDC) {
         let _ = unsafe { BitBlt(target, 0, 0, self.width, self.height, Some(self.dc), 0, 0, SRCCOPY) };
     }
@@ -186,6 +220,22 @@ impl Canvas {
             SelectObject(self.dc, old);
             let _ = DeleteObject(font.into());
         }
+    }
+
+    /// Width of a text in pixels.
+    pub fn text_width(&self, text: &str, kind: Type) -> i32 {
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut r = RECT::default();
+        if !wide.is_empty() {
+            unsafe {
+                let font = self.font(kind);
+                let old = SelectObject(self.dc, font.into());
+                DrawTextW(self.dc, &mut wide, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(self.dc, old);
+                let _ = DeleteObject(font.into());
+            }
+        }
+        r.right
     }
 
     fn font(&self, kind: Type) -> HFONT {

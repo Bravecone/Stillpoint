@@ -27,8 +27,8 @@ Everyday Usage
 - Optional Windows Startup: Toggle "Start Stillpoint when Windows starts" in
   Settings -> General.
 - Tray flyout (right-click the tray icon): Capture and Record, "More ways to capture" for
-  windows, monitors, delay, and repeats, and the latest result with Edit or Play, Copy, and
-  Folder. While recording it shows the time, Pause, and Stop. Arrow keys and Enter work too.
+  windows, monitors, scrolling, delay, and repeats, and the latest result with Edit or Play,
+  Copy, and Folder. While recording it shows the time, Pause, and Stop. Arrow keys and Enter work too.
 - Quick Capture (Left-click tray icon or PrintScreen):
   Hover a window to snap and click, or drag for any custom region.
 - Annotated Capture (Shift+PrintScreen, or press Space mid-capture):
@@ -39,8 +39,11 @@ Everyday Usage
   Choose Region, Window, or Screen, then Start. Stop with the same shortcut, the bar, or the
   tray icon. The MP4 is saved in the same folder as your captures.
   The shortcut is Ctrl+PrintScreen; while another program uses that, Ctrl+Alt+PrintScreen.
+- Scrolling capture (Tray -> More ways to capture): click a window or drag over the part that
+  scrolls. Automatic scrolls to the end by itself; with Manual you scroll. The parts become one
+  picture. If they do not fit together, it stops and says so.
 - Standalone Image Editor (Tray -> More ways to capture ->
-  Open Image Editor, or Edit beside the latest capture):
+  Open Editor, or Edit beside the latest capture):
   Supports PNG, JPEG, BMP, GIF, WebP, TIFF. Ctrl+S saves an edited copy
   (<name>-edited.<ext>) without modifying your original screenshot unless you
   explicitly choose Overwrite and confirm.

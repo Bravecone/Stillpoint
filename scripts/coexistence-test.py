@@ -57,7 +57,7 @@ def check(name,ok,detail=""): results.append(bool(ok)); print(("ok    " if ok el
 
 root=tempfile.mkdtemp(prefix="stillpoint-coexist-"); before=run_key(); live=os.path.join(os.environ["LOCALAPPDATA"],"Stillpoint","config.toml")
 live_before=open(live,"rb").read() if os.path.exists(live) else None
-OFF="".join(f'{n} = ""\n' for n in ("quick_capture_hotkey","annotate_capture_hotkey","active_window_hotkey","repeat_region_hotkey","record_hotkey","repeat_recording_hotkey"))
+OFF="".join(f'{n} = ""\n' for n in ("quick_capture_hotkey","annotate_capture_hotkey","active_window_hotkey","repeat_region_hotkey","record_hotkey","repeat_recording_hotkey","scrolling_hotkey"))
 class Copy:
     def __init__(s,name,source,extra):
         s.name,s.dir=name,os.path.join(root,name); os.makedirs(os.path.join(s.dir,"data"))

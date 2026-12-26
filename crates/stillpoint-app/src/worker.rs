@@ -15,8 +15,8 @@ use stillpoint_core::protocol::Preview;
 use stillpoint_core::recording::{EncoderSupport, RecordingTarget};
 use stillpoint_ipc::WorkerPipeClient;
 use stillpoint_output::{
-    BgraImage, current_local_timestamp, save_png_pattern_collision_safe, write_bytes_atomic_clean,
-    write_image_to_clipboard,
+    BgraImage, copy_image_to_clipboard, copy_with_png, current_local_timestamp, save_png_pattern_collision_safe,
+    write_bytes_atomic_clean,
 };
 use stillpoint_overlay::{
     CommitAction, OverlayOptions, OverlayOutcome, RecordingBar, flatten_annotations_high_quality,
@@ -93,6 +93,7 @@ pub fn run_worker_loop(pipe_name: &str) -> Result<(), String> {
                     default_highlight_width_px,
                     default_redaction_mode,
                     recording: None,
+                    scrolling: false,
                     preselected: None,
                     hide_from_capture,
                 };
@@ -154,6 +155,18 @@ pub fn run_worker_loop(pipe_name: &str) -> Result<(), String> {
                 trim_process_working_set();
             }
 
+            WorkerRequest::SelectScrolling { delay_ms, show_magnifier, drag_threshold_dip, show_shortcut_hints, dark_theme, hide_from_capture } => {
+                std::thread::sleep(Duration::from_millis(delay_ms as u64));
+                let overlay = OverlayOptions { scrolling: true, show_magnifier, drag_threshold_dip, show_shortcut_hints, dark_theme, hide_from_capture, ..Default::default() };
+                let resp = select_scrolling(&mut dxgi, overlay)
+                    .unwrap_or_else(|message| WorkerResponse::Error { stage: "scrolling".into(), message });
+                client.send_response(&resp)?;
+                if let Some(ref engine) = dxgi {
+                    engine.trim_gpu_memory();
+                }
+                trim_process_working_set();
+            }
+
             WorkerRequest::SelfCheck {
                 rect,
                 write_clipboard,
@@ -198,6 +211,19 @@ fn screens_with_encoders() -> Vec<(Rect, EncoderSupport)> {
             (m.bounds, support.unwrap_or_default())
         })
         .collect()
+}
+
+fn select_scrolling(dxgi: &mut Option<DxgiCaptureEngine>, overlay: OverlayOptions) -> Result<WorkerResponse, String> {
+    let snapshot = snapshot_windows(true);
+    let frozen = capture_frozen_with_fallback(dxgi, 200)?;
+    let backend = frozen.backend().as_str().to_string();
+    let (outcome, setup) = run_interactive_overlay(&frozen, &snapshot, overlay)?;
+    let OverlayOutcome::Committed { rect, picked_hwnd, .. } = outcome else {
+        return Ok(WorkerResponse::Cancelled { backend, freeze_ms: 0.0, overlay_setup_ms: setup.as_secs_f64() * 1000.0 });
+    };
+    let window = picked_hwnd.or_else(|| snapshot.best_window_for_rect(rect).map(|w| w.hwnd));
+    let window = window.ok_or("Mark an area inside one window.")?;
+    Ok(WorkerResponse::ScrollingSelected { window, area: rect })
 }
 
 fn select_recording(
@@ -491,11 +517,8 @@ pub fn execute_capture(
     let mut clipboard_ok = false;
     let mut clipboard_error = None;
     if clipboard_enabled {
-        match final_image.build_cf_dib() {
-            Ok(dib) => match write_image_to_clipboard(&png_bytes, &dib) {
-                Ok(()) => clipboard_ok = true,
-                Err(e) => clipboard_error = Some(e),
-            },
+        match copy_with_png(&final_image, &png_bytes) {
+            Ok(()) => clipboard_ok = true,
             Err(e) => clipboard_error = Some(e),
         }
     }
@@ -583,8 +606,7 @@ fn small_picture(image: &BgraImage) -> Option<Preview> {
 }
 
 fn copy_image(path: &Path) -> Result<(), String> {
-    let image = BgraImage::load_from_file(path)?;
-    write_image_to_clipboard(&image.encode_png()?, &image.build_cf_dib()?)
+    copy_image_to_clipboard(&BgraImage::load_from_file(path)?)
 }
 
 fn execute_self_check(

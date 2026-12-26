@@ -6,7 +6,6 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::ptr::copy_nonoverlapping;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -42,6 +41,20 @@ use windows::core::{PCWSTR, w};
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const CF_DIB: u32 = 8;
+
+/// Larger pictures are not opened, because a damaged file could claim any size.
+const MAX_SIDE: u32 = 100_000;
+const MAX_PIXELS: u64 = 1 << 30;
+/// The format has no room for larger ones.
+const MAX_JPEG_SIDE: u32 = 65_535;
+/// From this size on, a PNG is made row by row, which needs much less memory.
+const LARGE: usize = 32_000_000;
+/// Rows handed to an encoder at once.
+const BAND: usize = 512;
+
+fn is_usable(width: u32, height: u32) -> bool {
+    width > 0 && height > 0 && width.max(height) <= MAX_SIDE && width as u64 * height as u64 <= MAX_PIXELS
+}
 
 /// Tightly-packed 32-bit BGRA image buffer (top-down, 4 bytes/pixel).
 #[derive(Debug, Clone)]
@@ -153,7 +166,7 @@ impl BgraImage {
             frame
                 .GetSize(&mut w, &mut h)
                 .map_err(|e| format!("WIC GetSize failed: {e}"))?;
-            if w == 0 || h == 0 || w > 32768 || h > 32768 {
+            if !is_usable(w, h) {
                 return Err(format!("Invalid image dimensions: {w}x{h}"));
             }
             let converter: IWICFormatConverter = factory
@@ -224,17 +237,29 @@ impl BgraImage {
             "bmp" => self.save_with_wic(path, &GUID_ContainerFormatBmp),
             _ => {
                 // Default / .png: our fast metadata-free PNG encoder + atomic replace
-                let bytes = self.encode_png()?;
                 let tmp = unique_temp_sibling(path);
-                std::fs::write(&tmp, &bytes)
-                    .map_err(|e| format!("Failed writing temp PNG: {e}"))?;
+                let write = || {
+                    let mut file = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(|e| format!("Failed writing temp PNG: {e}"))?);
+                    self.write_png(&mut file)?;
+                    let file = file.into_inner().map_err(|e| format!("Failed writing temp PNG: {e}"))?;
+                    Ok(file.metadata().map_or(0, |m| m.len() as usize))
+                };
+                let length = write().inspect_err(|_: &String| {
+                    let _ = std::fs::remove_file(&tmp);
+                })?;
                 replace_file_atomic(&tmp, path)?;
-                Ok(bytes.len())
+                Ok(length)
             }
         }
     }
 
     fn save_with_wic(&self, path: &Path, container: &windows::core::GUID) -> Result<usize, String> {
+        if *container == GUID_ContainerFormatJpeg && self.width.max(self.height) > MAX_JPEG_SIDE {
+            return Err(format!("JPEG pictures have at most {MAX_JPEG_SIDE} pixels in each direction. Save this one as PNG."));
+        }
+        if self.bgra.len() < self.width as usize * self.height as usize * 4 {
+            return Err("BGRA buffer smaller than dimensions".into());
+        }
         let _com = ComGuard::init();
         let tmp = unique_temp_sibling(path);
         let wide: Vec<u16> = tmp
@@ -284,22 +309,20 @@ impl BgraImage {
                 .map_err(|e| format!("WIC SetPixelFormat failed: {e}"))?;
 
             let w = self.width as usize;
-            let h = self.height as usize;
             if pix_fmt == GUID_WICPixelFormat24bppBGR {
                 let stride = (w * 3 + 3) & !3;
-                let mut bgr = vec![0u8; stride * h];
-                for y in 0..h {
-                    let src_row = &self.bgra[y * w * 4..(y + 1) * w * 4];
-                    let dst_row = &mut bgr[y * stride..y * stride + w * 3];
-                    for (px, out) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(3)) {
-                        out[0] = px[0];
-                        out[1] = px[1];
-                        out[2] = px[2];
+                let mut bgr = vec![0u8; stride * BAND.min(self.height as usize)];
+                for rows in self.bgra.chunks(w * 4 * BAND) {
+                    let count = rows.len() / (w * 4);
+                    for (src_row, dst_row) in rows.chunks_exact(w * 4).zip(bgr.chunks_exact_mut(stride)) {
+                        for (px, out) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(3)) {
+                            out.copy_from_slice(&px[..3]);
+                        }
                     }
+                    frame
+                        .WritePixels(count as u32, stride as u32, &bgr[..count * stride])
+                        .map_err(|e| format!("WIC WritePixels(24bpp) failed: {e}"))?;
                 }
-                frame
-                    .WritePixels(self.height, stride as u32, &bgr)
-                    .map_err(|e| format!("WIC WritePixels(24bpp) failed: {e}"))?;
             } else {
                 frame
                     .WritePixels(self.height, self.width * 4, &self.bgra)
@@ -331,6 +354,22 @@ impl BgraImage {
         let mut reader = decoder
             .read_info()
             .map_err(|e| format!("PNG decode header failed: {e}"))?;
+        let (width, height) = reader.info().size();
+        if !is_usable(width, height) {
+            return Err(format!("Invalid image dimensions: {width}x{height}"));
+        }
+        let plain = reader.output_color_type() == (png::ColorType::Rgb, png::BitDepth::Eight) && !reader.info().interlaced;
+        if plain {
+            // Row by row: the usual case, also for our own pictures.
+            let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
+            while let Some(row) = reader.next_row().map_err(|e| format!("PNG decode frame failed: {e}"))? {
+                bgra.extend(row.data().chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]));
+            }
+            if bgra.len() != width as usize * height as usize * 4 {
+                return Err("PNG decode frame failed: it ends too early".into());
+            }
+            return Ok(Self { width, height, bgra });
+        }
         let mut buf = vec![0u8; reader.output_buffer_size().unwrap_or(0)];
         let info = reader
             .next_frame(&mut buf)
@@ -454,43 +493,44 @@ impl BgraImage {
     }
 
     pub fn encode_png(&self) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        self.write_png(&mut out)?;
+        Ok(out)
+    }
+
+    fn write_png(&self, out: &mut impl std::io::Write) -> Result<(), String> {
         let pixel_count = (self.width as usize) * (self.height as usize);
         if self.bgra.len() < pixel_count * 4 {
             return Err("BGRA buffer smaller than dimensions".into());
         }
-
-        let mut rgb = Vec::with_capacity(pixel_count * 3);
-        for chunk in self.bgra.chunks_exact(4).take(pixel_count) {
-            rgb.push(chunk[2]); // R
-            rgb.push(chunk[1]); // G
-            rgb.push(chunk[0]); // B
+        let rgb = |bgra: &[u8]| {
+            let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
+            for px in bgra.chunks_exact(4) {
+                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+            }
+            rgb
+        };
+        let mut encoder = png::Encoder::new(out, self.width, self.height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        encoder.set_filter(png::Filter::Sub);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG header failed: {e}"))?;
+        let failed = |e: &dyn std::fmt::Display| format!("PNG write failed: {e}");
+        let pixels = &self.bgra[..pixel_count * 4];
+        if pixel_count < LARGE {
+            return writer.write_image_data(&rgb(pixels)).map_err(|e| failed(&e));
         }
-
-        let mut out = Vec::with_capacity(pixel_count / 2);
-        {
-            let mut encoder = png::Encoder::new(&mut out, self.width, self.height);
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_compression(png::Compression::Fast);
-            encoder.set_filter(png::Filter::Sub);
-            let mut writer = encoder
-                .write_header()
-                .map_err(|e| format!("PNG header failed: {e}"))?;
-            writer
-                .write_image_data(&rgb)
-                .map_err(|e| format!("PNG write failed: {e}"))?;
+        let mut stream = writer.stream_writer_with_size(1 << 20).map_err(|e| failed(&e))?;
+        for rows in pixels.chunks(self.width as usize * 4 * BAND) {
+            stream.write_all(&rgb(rows)).map_err(|e| failed(&e))?;
         }
-        Ok(out)
+        stream.finish().map_err(|e| failed(&e))
     }
 
-    pub fn build_cf_dib(&self) -> Result<Vec<u8>, String> {
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let stride = w * 4;
-        if self.bgra.len() < stride * h {
-            return Err("BGRA buffer smaller than dimensions".into());
-        }
-
+    fn dib_header(&self) -> [u8; size_of::<BITMAPINFOHEADER>()] {
         let header = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: self.width as i32,
@@ -498,31 +538,42 @@ impl BgraImage {
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
-            biSizeImage: (stride * h) as u32,
+            // 0 is allowed for this kind of picture.
+            biSizeImage: u32::try_from(self.width as u64 * self.height as u64 * 4).unwrap_or(0),
             biXPelsPerMeter: 0,
             biYPelsPerMeter: 0,
             biClrUsed: 0,
             biClrImportant: 0,
         };
 
-        let mut dib = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + stride * h);
-        let hdr_bytes = unsafe {
-            std::slice::from_raw_parts(
-                &header as *const BITMAPINFOHEADER as *const u8,
-                size_of::<BITMAPINFOHEADER>(),
-            )
-        };
-        dib.extend_from_slice(hdr_bytes);
+        // Plain numbers without gaps.
+        unsafe { std::mem::transmute(header) }
+    }
 
-        for y in (0..h).rev() {
-            let row = &self.bgra[y * stride..(y + 1) * stride];
-            for px in row.chunks_exact(4) {
-                dib.push(px[0]);
-                dib.push(px[1]);
-                dib.push(px[2]);
-                dib.push(255);
-            }
+    /// Length of [`Self::build_cf_dib`].
+    fn dib_len(&self) -> Result<usize, String> {
+        let pixels = self.width as usize * self.height as usize * 4;
+        if self.bgra.len() < pixels {
+            return Err("BGRA buffer smaller than dimensions".into());
         }
+        Ok(size_of::<BITMAPINFOHEADER>() + pixels)
+    }
+
+    /// Header and rows from the bottom up.
+    fn write_dib(&self, out: &mut [u8]) {
+        let (head, rows) = out.split_at_mut(size_of::<BITMAPINFOHEADER>());
+        head.copy_from_slice(&self.dib_header());
+        let stride = self.width as usize * 4;
+        let from = self.bgra[..stride * self.height as usize].chunks_exact(stride).rev();
+        for (to, from) in rows.chunks_exact_mut(stride).zip(from) {
+            to.copy_from_slice(from);
+            to.iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
+        }
+    }
+
+    pub fn build_cf_dib(&self) -> Result<Vec<u8>, String> {
+        let mut dib = vec![0; self.dib_len()?];
+        self.write_dib(&mut dib);
         Ok(dib)
     }
 
@@ -580,7 +631,7 @@ impl BgraImage {
                 let hdr = unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const BITMAPINFOHEADER) };
                 let w = hdr.biWidth;
                 let h_signed = hdr.biHeight;
-                if w <= 0 || h_signed == 0 || w > 32768 || h_signed.unsigned_abs() > 32768 {
+                if w <= 0 || !is_usable(w as u32, h_signed.unsigned_abs()) {
                     return Err("Unsupported clipboard DIB dimensions".into());
                 }
                 let width = w as u32;
@@ -758,34 +809,56 @@ pub fn suggest_edited_copy_path(original: &Path) -> PathBuf {
     first
 }
 
-fn alloc_global_copy(bytes: &[u8]) -> Result<HGLOBAL, String> {
+/// One format for the clipboard: its length, and what writes it into the clipboard's memory.
+type Format<'a> = (u32, usize, &'a dyn Fn(&mut [u8]));
+
+fn alloc_global(length: usize, fill: &dyn Fn(&mut [u8])) -> Result<HGLOBAL, String> {
     unsafe {
         // GMEM_ZEROINIT guarantees even OS heap-alignment slack bytes are zeroed.
-        let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len())
+        let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, length)
             .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
         let ptr = GlobalLock(hmem);
         if ptr.is_null() {
             return Err("GlobalLock returned null".into());
         }
-        copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+        fill(std::slice::from_raw_parts_mut(ptr as *mut u8, length));
         let _ = GlobalUnlock(hmem);
         Ok(hmem)
     }
 }
 
-pub fn write_image_to_clipboard(png_bytes: &[u8], dib_bytes: &[u8]) -> Result<(), String> {
-    let png_fmt = unsafe { RegisterClipboardFormatW(w!("PNG")) };
-    if png_fmt == 0 {
-        return Err("RegisterClipboardFormatW(\"PNG\") failed".into());
+fn png_format() -> Result<u32, String> {
+    match unsafe { RegisterClipboardFormatW(w!("PNG")) } {
+        0 => Err("RegisterClipboardFormatW(\"PNG\") failed".into()),
+        f => Ok(f),
     }
-    write_clipboard(&[(png_fmt, png_bytes), (CF_DIB, dib_bytes)])
+}
+
+/// Puts a picture on the clipboard, as PNG and as `CF_DIB`, without another copy of its pixels.
+pub fn copy_image_to_clipboard(image: &BgraImage) -> Result<(), String> {
+    copy_with_png(image, &image.encode_png()?)
+}
+
+/// The same with a PNG that exists already.
+pub fn copy_with_png(image: &BgraImage, png: &[u8]) -> Result<(), String> {
+    let dib = image.dib_len()?;
+    write_clipboard(&[(png_format()?, png.len(), &|to| to.copy_from_slice(png)), (CF_DIB, dib, &|to| image.write_dib(to))])
+}
+
+pub fn write_image_to_clipboard(png_bytes: &[u8], dib_bytes: &[u8]) -> Result<(), String> {
+    let copy = |from: &'_ [u8], to: &mut [u8]| to.copy_from_slice(from);
+    write_clipboard(&[
+        (png_format()?, png_bytes.len(), &|to| copy(png_bytes, to)),
+        (CF_DIB, dib_bytes.len(), &|to| copy(dib_bytes, to)),
+    ])
 }
 
 /// Puts a file on the clipboard, as "Copy" in Explorer does.
 pub fn write_file_to_clipboard(path: &Path) -> Result<(), String> {
     const CF_HDROP: u32 = 15;
     let effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
-    write_clipboard(&[(CF_HDROP, &file_list(path)), (effect, &1u32.to_le_bytes())])
+    let list = file_list(path);
+    write_clipboard(&[(CF_HDROP, list.len(), &|to| to.copy_from_slice(&list)), (effect, 4, &|to| to.copy_from_slice(&1u32.to_le_bytes()))])
 }
 
 /// `DROPFILES` for one file: where the names start, two unused fields, and that they are UTF-16;
@@ -797,7 +870,13 @@ fn file_list(path: &Path) -> Vec<u8> {
 }
 
 /// Replaces the clipboard with one content in several formats.
-fn write_clipboard(formats: &[(u32, &[u8])]) -> Result<(), String> {
+fn write_clipboard(formats: &[Format]) -> Result<(), String> {
+    // Everything is ready before the clipboard is opened: a large picture takes a moment, and if
+    // there is no memory for it, what is on the clipboard stays.
+    let mut ready = Vec::new();
+    for (format, length, fill) in formats {
+        ready.push((*format, alloc_global(*length, *fill)?));
+    }
     let mut opened = false;
     for attempt in 0..8 {
         if unsafe { OpenClipboard(Some(HWND::default())).is_ok() } {
@@ -814,8 +893,7 @@ fn write_clipboard(formats: &[(u32, &[u8])]) -> Result<(), String> {
         unsafe {
             EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
 
-            for (format, bytes) in formats {
-                let memory = alloc_global_copy(bytes)?;
+            for (format, memory) in &ready {
                 SetClipboardData(*format, Some(HANDLE(memory.0)))
                     .map_err(|e| format!("SetClipboardData({format}) failed: {e}"))?;
             }

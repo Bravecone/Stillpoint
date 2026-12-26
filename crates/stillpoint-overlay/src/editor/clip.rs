@@ -993,7 +993,7 @@ mod tests {
             assert_eq!(there(), want, "at {at}");
             // Only what is there can be hit, and only that is copied.
             assert_eq!(st().doc.hit_test_topmost(PointF::new(100.0, 175.0), 4.0).is_some(), want.len() == 2);
-            let copy = st().export_image().unwrap().bgra;
+            let copy = st().export_image().unwrap().into_owned().bgra;
             let px = &copy[(175 * 640 + 100) * 4..][..3];
             let red = px[2] > 150 && px[0] < 130 && px[1] < 130;
             assert_eq!(red, want.len() == 2, "at {at}: {px:?}");

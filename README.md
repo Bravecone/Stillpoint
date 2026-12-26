@@ -19,6 +19,7 @@ Press a key, click a window or drag an area, and the picture is ready to paste. 
 
 **Screenshots**
 - One key for a window, an area, or a whole screen; repeat the last area, or capture after a delay
+- [Scrolling capture](docs/GUIDE.md#capture-a-long-page): a long page or list as one picture
 - Copy to the clipboard, save automatically, or both
 - Annotate right where you captured, or in the editor
 
@@ -116,6 +117,7 @@ Measured on one fast development computer: about 5 MB of memory while waiting in
 - Windows does not pass `PrintScreen` on while a program running as administrator is in front. A second shortcut with Ctrl or Alt works there ([why, and how](docs/GUIDE.md#printscreen-does-nothing)).
 - H.264 recordings are at most 4096 pixels wide; larger areas are reduced, or saved as AV1 if the graphics card can do that.
 - HDR screens and several screens with different scaling have not been tested systematically.
+- Scrolling capture goes down only, not sideways, and up to 60,000 pixels. Pages in which every row looks the same cannot be joined ([more](docs/GUIDE.md#capture-a-long-page)).
 - **Blur** is only for looks. Use **Hide** with *Solid* for anything private.
 
 ## Build from source

@@ -67,69 +67,62 @@ pub fn apply_visual_blur_rect(img: &mut BgraImage, rect: RectF, radius: i32) {
     }
 
     let r = radius.clamp(2, 18) as usize;
-    let stride = img.width as usize;
-    let mut patch = vec![0u8; rw * rh * 4];
-    for y in 0..rh {
-        let src_off = ((y0 as usize + y) * stride + x0 as usize) * 4;
-        let dst_off = y * rw * 4;
-        patch[dst_off..dst_off + rw * 4].copy_from_slice(&img.bgra[src_off..src_off + rw * 4]);
-    }
-    let mut tmp = vec![0u8; rw * rh * 4];
-
-    // 3 separable box-blur passes approximate a smooth Gaussian blur cleanly
-    for _ in 0..3 {
-        // Horizontal pass
-        for y in 0..rh {
-            for x in 0..rw {
-                let mut sb = 0u32;
-                let mut sg = 0u32;
-                let mut sr = 0u32;
-                let mut cnt = 0u32;
-                let lo = x.saturating_sub(r);
-                let hi = (x + r).min(rw - 1);
-                for kx in lo..=hi {
-                    let off = (y * rw + kx) * 4;
-                    sb += patch[off] as u32;
-                    sg += patch[off + 1] as u32;
-                    sr += patch[off + 2] as u32;
-                    cnt += 1;
-                }
-                let out = (y * rw + x) * 4;
-                tmp[out] = (sb / cnt) as u8;
-                tmp[out + 1] = (sg / cnt) as u8;
-                tmp[out + 2] = (sr / cnt) as u8;
-                tmp[out + 3] = 255;
-            }
+    let row = img.width as usize * 4;
+    let (left, bytes) = (x0 as usize * 4, rw * 4);
+    // Three passes of a box blur come close to a Gaussian one. Each reaches `r` rows further, so
+    // a band needs that many more on both sides, as they were before.
+    let reach = 3 * r;
+    let mut above: Vec<u8> = Vec::new();
+    for top in (0..rh).step_by(BLUR_BAND) {
+        let end = (top + BLUR_BAND).min(rh);
+        let below = (end + reach).min(rh);
+        let line = |y: usize| (y0 as usize + y) * row + left;
+        let mut patch = std::mem::take(&mut above);
+        let before = patch.len() / bytes;
+        for y in top..below {
+            patch.extend_from_slice(&img.bgra[line(y)..line(y) + bytes]);
         }
-        // Vertical pass
-        for y in 0..rh {
-            let lo = y.saturating_sub(r);
-            let hi = (y + r).min(rh - 1);
-            for x in 0..rw {
-                let mut sb = 0u32;
-                let mut sg = 0u32;
-                let mut sr = 0u32;
-                let mut cnt = 0u32;
-                for ky in lo..=hi {
-                    let off = (ky * rw + x) * 4;
-                    sb += tmp[off] as u32;
-                    sg += tmp[off + 1] as u32;
-                    sr += tmp[off + 2] as u32;
-                    cnt += 1;
-                }
-                let out = (y * rw + x) * 4;
-                patch[out] = (sb / cnt) as u8;
-                patch[out + 1] = (sg / cnt) as u8;
-                patch[out + 2] = (sr / cnt) as u8;
-                patch[out + 3] = 255;
+        let keep = before + (end - top);
+        above = patch[keep.saturating_sub(reach) * bytes..keep * bytes].to_vec();
+        let mut tmp = vec![0u8; patch.len()];
+        for _ in 0..3 {
+            for (from, to) in patch.chunks_exact(bytes).zip(tmp.chunks_exact_mut(bytes)) {
+                box_blur(from, to, 1, r);
             }
+            box_blur(&tmp, &mut patch, rw, r);
+        }
+        for y in top..end {
+            let from = (before + y - top) * bytes;
+            img.bgra[line(y)..line(y) + bytes].copy_from_slice(&patch[from..from + bytes]);
         }
     }
+}
 
-    for y in 0..rh {
-        let dst_off = ((y0 as usize + y) * stride + x0 as usize) * 4;
-        let src_off = y * rw * 4;
-        img.bgra[dst_off..dst_off + rw * 4].copy_from_slice(&patch[src_off..src_off + rw * 4]);
+/// Rows that are blurred at once, so that the memory needed does not depend on the height.
+const BLUR_BAND: usize = 1024;
+
+/// Every pixel becomes the mean of itself and up to `r` neighbours on both sides. With `across` 1
+/// they are beside each other, and with the width of the picture above each other.
+fn box_blur(from: &[u8], to: &mut [u8], across: usize, r: usize) {
+    let count = from.len() / 4 / across;
+    let mut sums = vec![[0u32; 3]; across];
+    let add = |sums: &mut [[u32; 3]], i: usize, sign: u32| {
+        for (sum, p) in sums.iter_mut().zip(from[i * across * 4..].chunks_exact(4)) {
+            (0..3).for_each(|c| sum[c] = sum[c].wrapping_add(sign.wrapping_mul(p[c] as u32)));
+        }
+    };
+    (0..r.min(count)).for_each(|i| add(&mut sums, i, 1));
+    for (i, out) in to.chunks_exact_mut(across * 4).enumerate() {
+        if i + r < count {
+            add(&mut sums, i + r, 1);
+        }
+        if i > r {
+            add(&mut sums, i - r - 1, u32::MAX);
+        }
+        let n = ((i + r).min(count - 1) - i.saturating_sub(r) + 1) as u32;
+        for (p, sum) in out.chunks_exact_mut(4).zip(&sums) {
+            p.copy_from_slice(&[(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]);
+        }
     }
 }
 
@@ -536,6 +529,40 @@ mod tests {
             width: w,
             height: h,
             bgra,
+        }
+    }
+
+    /// The definition, without any shortcut.
+    fn plain_blur(img: &mut BgraImage, (x0, y0, x1, y1): (usize, usize, usize, usize), r: usize) {
+        let at = |x: usize, y: usize| (y * img.width as usize + x) * 4;
+        for _ in 0..3 {
+            for down in [false, true] {
+                let from = img.bgra.clone();
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let (i, lo, hi) = if down { (y, y0, y1) } else { (x, x0, x1) };
+                        let near = i.saturating_sub(r).max(lo)..(i + r + 1).min(hi);
+                        for c in 0..3 {
+                            let sum: u32 = near.clone().map(|k| from[if down { at(x, k) } else { at(k, y) } + c] as u32).sum();
+                            img.bgra[at(x, y) + c] = (sum / near.len() as u32) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blur_in_bands_is_the_plain_blur() {
+        // Higher than two bands, with a last one that is lower than the reach.
+        for (h, rect) in [(2300, (3, 5, 37, 5 + 2 * BLUR_BAND + 9)), (60, (0, 0, 40, 60)), (60, (10, 20, 13, 24))] {
+            for r in [2, 7, 18] {
+                let start = synthetic_high_contrast_image(40, h);
+                let (mut want, mut got) = (start.clone(), start);
+                plain_blur(&mut want, rect, r);
+                apply_visual_blur_rect(&mut got, RectF::normalized(rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32), r as i32);
+                assert!(got.bgra == want.bgra, "{h} rows, {rect:?}, radius {r}");
+            }
         }
     }
 

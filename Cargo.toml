@@ -9,6 +9,7 @@ members = [
     "crates/stillpoint-overlay",
     "crates/stillpoint-ipc",
     "crates/stillpoint-record",
+    "crates/stillpoint-scroll",
     "crates/stillpoint-setup",
     "crates/stillpoint-settings",
     "crates/stillpoint-app",
@@ -16,11 +17,12 @@ members = [
 exclude = ["prototype", "prototypes"]
 
 [workspace.package]
-version = "0.11.0"
+version = "0.12.2"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+flate2 = "1.1"
 png = "0.18"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -39,4 +41,10 @@ strip = "symbols"
 opt-level = 2
 
 [profile.dev.package.stillpoint-annotate]
+opt-level = 2
+
+[profile.dev.package.stillpoint-scroll]
+opt-level = 2
+
+[profile.dev.package.stillpoint-output]
 opt-level = 2

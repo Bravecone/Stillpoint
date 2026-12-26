@@ -101,6 +101,8 @@ pub struct AppConfig {
     /// Starts choosing what to record; the same key stops a recording.
     pub record_hotkey: String,
     pub repeat_recording_hotkey: Option<String>,
+    /// Starts a scrolling capture, and finishes it. Not set at first.
+    pub scrolling_hotkey: Option<String>,
     pub recording_quality: RecordingQuality,
     pub recording_format: RecordingFormat,
     /// 30 or 60.
@@ -152,6 +154,7 @@ impl Default for AppConfig {
             drag_threshold_dip: 4.0,
             record_hotkey: DEFAULT_RECORD_HOTKEY.into(),
             repeat_recording_hotkey: None,
+            scrolling_hotkey: None,
             recording_quality: RecordingQuality::Standard,
             recording_format: RecordingFormat::Compatible,
             recording_fps: 60,
@@ -347,6 +350,8 @@ pub struct RuntimeStatus {
     #[serde(default = "HotkeySlotStatus::disabled")]
     pub repeat_recording: HotkeySlotStatus,
     #[serde(default = "HotkeySlotStatus::disabled")]
+    pub scrolling: HotkeySlotStatus,
+    #[serde(default = "HotkeySlotStatus::disabled")]
     pub quick_admin: HotkeySlotStatus,
     #[serde(default = "HotkeySlotStatus::disabled")]
     pub annotate_admin: HotkeySlotStatus,
@@ -399,6 +404,7 @@ impl RuntimeStatus {
             ("Repeat Region", &self.repeat_region),
             ("Record", &self.record),
             ("Repeat Recording Area", &self.repeat_recording),
+            ("Scrolling Capture", &self.scrolling),
             (QUICK_ADMIN_SLOT, &self.quick_admin),
             (ANNOTATE_ADMIN_SLOT, &self.annotate_admin),
         ];
@@ -435,7 +441,7 @@ mod tests {
         assert!(cfg.save_directory.is_none());
         assert_eq!(cfg.worker_idle_timeout_secs, 180);
         assert_eq!(cfg.record_hotkey, "Ctrl+PrintScreen");
-        assert!(cfg.repeat_recording_hotkey.is_none());
+        assert!(cfg.repeat_recording_hotkey.is_none() && cfg.scrolling_hotkey.is_none());
         assert_eq!(cfg.recording_options(), RecordingOptions::default());
         assert!(!cfg.recording_allow_software);
     }

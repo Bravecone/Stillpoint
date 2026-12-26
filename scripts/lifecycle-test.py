@@ -54,7 +54,7 @@ def check(name,ok,detail=""): results.append(bool(ok)); print(("ok    " if ok el
 root=tempfile.mkdtemp(prefix="stillpoint-lifecycle-"); data=os.path.join(root,"data"); os.makedirs(data)
 shutil.copy2(os.path.join(sys.argv[1],"stillpoint.exe"),root); EXE=os.path.join(root,"stillpoint.exe"); open(os.path.join(root,"portable.txt"),"w").close()
 FILE,STATUS,CONFIG=(os.path.join(data,f) for f in ("lifecycle.json","runtime_status.json","config.toml"))
-open(CONFIG,"w").write("".join(f'{n} = ""\n' for n in ("quick_capture_hotkey","annotate_capture_hotkey","active_window_hotkey","repeat_region_hotkey","record_hotkey","repeat_recording_hotkey")))
+open(CONFIG,"w").write("".join(f'{n} = ""\n' for n in ("quick_capture_hotkey","annotate_capture_hotkey","active_window_hotkey","repeat_region_hotkey","record_hotkey","repeat_recording_hotkey","scrolling_hotkey")))
 try:
     p=up(); r=runs(); version=sp.run([EXE,"--version"],capture_output=True,text=True).stdout
     check("a start is recorded with version and process",len(r)==1 and r[0]["pid"]==p.pid and r[0]["version"] in version and "end" not in r[0],r[0]["version"])
