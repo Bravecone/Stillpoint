@@ -37,3 +37,5 @@ Know the limits:
 ## Is this the real file?
 
 The programs are not code-signed, so Windows cannot name a verified publisher. Every release lists SHA-256 checksums; [how to compare them](docs/GUIDE.md#check-the-download). A checksum shows that a download is complete and unchanged since it was published. It does not prove who made it.
+
+The builds are reproducible. Each package names its commit and tools; whoever builds that commit with the same tools gets the same files, byte for byte, and can so compare a download with the public source ([steps](docs/BUILDING.md#reproducible-builds)).

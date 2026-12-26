@@ -75,10 +75,12 @@ Press a key, click a window or drag an area, and the picture is ready to paste. 
 
 That is all; nothing has to be installed. Settings and captures stay in the `data` folder beside the program.
 
+Every release lists SHA-256 checksums. Its builds are reproducible: the same source with the same tools gives the same files, byte for byte ([how to compare](docs/BUILDING.md#reproducible-builds)).
+
 **Install it, if you like.** Settings → **General** → **Install on this computer** copies Stillpoint into your user account, with your settings and captures. You choose whether it gets entries in the Start menu and starts with Windows. The same page later goes back to the version before or removes Stillpoint; captures and recordings always stay. Neither way needs administrator rights. [More about installing, updating, and removing](docs/GUIDE.md#start-install-update-remove).
 
 > [!NOTE]
-> **Stillpoint is not code-signed.** Windows therefore cannot name a verified publisher. Depending on the version and settings of Windows and on other security software, you may see a warning, or the program may be blocked. Compare the [checksum](docs/GUIDE.md#check-the-download) before you start it. If "Windows protected your PC" appears, **More info** and then **Run anyway** start it, where your computer's rules allow that.
+> **Stillpoint is not code-signed.** Windows therefore cannot name a verified publisher, and may show a warning or block the start. Compare the [checksum](docs/GUIDE.md#check-the-download) before you start it. If "Windows protected your PC" appears, **More info** and then **Run anyway** start it, where your computer's rules allow that.
 
 ## Shortcuts
 
