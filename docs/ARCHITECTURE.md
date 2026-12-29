@@ -42,6 +42,7 @@ The screen is frozen first, and the selection happens on the frozen picture.
 - **DXGI Desktop Duplication** keeps the picture on the graphics card, from capture to overlay. Only the selected part is read back. The first frame of a new session can be black and is therefore not used.
 - **GDI** (`BitBlt`) is the fallback, for example in remote sessions.
 - **The windows** are listed once, at the moment of freezing. Invisible, cloaked, and click-through windows are left out, and the visible frame comes from `DWMWA_EXTENDED_FRAME_BOUNDS`, without the invisible border.
+- **Browser content viewports** are resolved lazily on first hover over a supported desktop browser and cached for the capture session (`stillpoint-windows::browser` and `stillpoint-overlay::browser_target`). Identification is centralized in `BROWSER_REGISTRY` matching both top-level window class and executable stem, covering mainstream Chromium (`Chrome_WidgetWin_1`) and Gecko (`MozillaWindowClass`) browsers and their preview channels, plus a conservative session-cached fallback for additional installed Windows browsers registered under `StartMenuInternet` (with structural verification so Electron, WebView2, CEF, and mail/reference apps remain untouched). Three native strategies are used: `ChromiumNative` (`Chrome_RenderWidgetHostHWND` child-window geometry, geometric docked DevTools filtering, and bounded UI Automation Views ancestry checks for sidebars), `ChromiumWebUi` (bounded UI Automation lookup of `webview-container` for Vivaldi's HTML-based shell), and `Gecko` (fast depth-1 UI Automation lookup of `#tabbrowser-tabpanels` -> active `deck-selected` tab container -> non-DevTools content `Pane` without entering webpage DOM trees). Native scrollbars (standard and 12-DIP thin Gecko scrollbars) are trimmed only when verified against the frozen desktop pixels. Window titles and webpage text are never read.
 
 All coordinates are physical pixels.
 
@@ -49,13 +50,13 @@ All coordinates are physical pixels.
 
 ## Scrolling capture
 
-The worker selects the area. Then a process of its own (`--scroller`) shows the control bar, scrolls, joins, and writes the picture; the tray program treats it like every other capture.
+The worker selects the area (reusing the same cached browser content viewport detection when clicking inside a supported browser webpage). Then a process of its own (`--scroller`) shows the control bar, scrolls, joins, and writes the picture; the tray program treats it like every other capture.
 
 | Part | Choice | Why |
 |---|---|---|
 | Pictures | Windows Graphics Capture of the one window | The control bar and windows in front are not in it |
 | Scrolling | Wheel messages to the window under the area | No simulated input: pointer, keyboard, and focus stay with the user |
-| Position | UI Automation, only the scroll position | Finds the end and the way back. Never read: text or names |
+| Position, and which part scrolls | UI Automation, only the scroll position and the borders of what scrolls | Finds the end, the way back, and the pane in a larger area. Never read: text or names |
 | Joining | `stillpoint-scroll`, without any Windows code | Can be tested exactly, with invented pages and a clock of its own |
 | File | Finished rows go into a PNG at once | About 2.5 heights of the area stay in memory |
 
@@ -64,6 +65,8 @@ The worker selects the area. Then a process of its own (`--scroller`) shows the 
 - The distance comes from the pictures: edges in cells of 8 × 1 pixels vote for it, and then everything visible has to agree. If two distances are possible, neither is taken.
 - The scroll position decides only where the pictures say nothing, such as in an empty stretch, and only if it agreed with them before. What is left out of the comparison there must have proven that it stays in place, like a header.
 - A header or footer that lets the page shine through looks different in every picture. It is left out of the comparison only with proof: edges on it that stayed, up to the border of the picture, and a clear end. What remains then has to agree more strictly than usual, and there has to be more of it.
+- Which part scrolls is what the program says first, and what the pictures prove second: a wrong answer is dropped at the first movement, and without an answer, columns that provably stayed in place are left out. What is around the pane comes from the first picture.
+- Every finished row is checked once more: a piece that stayed in place while its surroundings moved, or content that was seen to move and is not there, stops the capture.
 - A window can be read in the middle of drawing, with one part further than the rest. While the user scrolls, a picture therefore counts only if the next one agrees with all of it.
 - What does not fit is tried again, first later, then with smaller steps, and then from the last good place one notch at a time. After a limited number of tries the capture stops and says why; what was joined until then can be kept.
 

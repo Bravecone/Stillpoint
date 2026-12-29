@@ -39,11 +39,21 @@ The result must match the line in `SHA256SUMS.txt` of the same release.
 
 `PrintScreen`, then click a window or drag an area. The picture is copied to the clipboard. Settings → **Output** switches automatic saving on and sets the folder and file names.
 
+In supported desktop browsers, moving the pointer into the rendered webpage contracts the frame to the webpage content alone (excluding tabs, address bar, bookmarks bar, browser sidebars, docked developer tools, and verified native scrollbars). Move back over the browser toolbar or press `Tab` to select the entire browser window. Clicking captures whichever area is highlighted; dragging selects a custom region as usual.
+
+### Browser content detection compatibility
+
+| Status | Browsers |
+|---|---|
+| **Verified** | Google Chrome, Microsoft Edge, Edge Beta, Standalone Chromium, Brave, Opera, Opera GX, Vivaldi, Mozilla Firefox, Firefox Developer Edition, Waterfox, LibreWolf, Zen Browser |
+| **Expected** | Chrome Beta / Dev / Canary, Edge Dev / Canary, Brave Beta / Nightly, Arc, Thorium, Floorp, Mullvad Browser, Tor Browser, and additional installed Windows Chromium or Gecko browsers registered as system browsers |
+| **Unsupported (ordinary window capture)** | WebView2-based shells (such as DuckDuckGo for Windows), Electron apps, legacy Internet Explorer, and non-browser Gecko apps (such as Thunderbird or Zotero). Whenever reliable content boundaries cannot be determined, Stillpoint falls back cleanly to ordinary window detection |
+
 With **Quick: Adjust** in the tray menu, the area stays open for changes until you confirm it.
 
 ## Capture a long page
 
-Tray menu → **More ways to capture** → **Scrolling Capture**. Click the window, or drag over the part that scrolls. A small bar appears:
+Tray menu → **More ways to capture** → **Scrolling Capture**. Click a webpage or window, or drag over the part that scrolls. In supported browsers, hovering inside the rendered webpage selects the webpage content area directly without toolbars, sidebars, docked developer tools, or verified native scrollbars. A small bar appears:
 
 | | |
 |---|---|
@@ -57,8 +67,10 @@ While it runs, the bar shows the size so far and has **Pause**, **Finish**, and 
 
 Good to know:
 
-- Mark only the part that scrolls, without its scroll bar, and clearly higher than one turn of the wheel moves.
+- Mark only the part that scrolls, clearly higher than one turn of the wheel moves. If you mark more, such as the whole window, Stillpoint looks for the part that scrolls and leaves everything beside it as it was, once.
+- **If several parts scroll,** such as a list and a page beside it, the one in the middle of the marked area is captured. To choose another one, mark that one. By hand, it is the one that you scroll.
 - Headers, footers, and buttons that stay in place are shown once. A bar at the side is shown at the top, and its place below stays empty.
+- "Something here does not scroll" means that Stillpoint could not tell the two apart, and that the picture would be damaged. Cancel, and mark only the part that scrolls.
 - Programs running as administrator can only be scrolled by you.
 - Pages in which every row looks the same are refused.
 - A page that changes while it is scrolled, such as a film or a feed, can contain older parts. A note says so if Stillpoint notices.

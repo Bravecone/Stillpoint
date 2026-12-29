@@ -3,6 +3,13 @@
 //! UIPI-safe elevation audit), focus save/restore, hotkey registration/conflict
 //! diagnostics, process metrics, and Job Object child process ownership.
 
+pub mod browser;
+pub use browser::{
+    BROWSER_REGISTRY, BrowserEngine, BrowserSpec, BrowserViewport, ResolverStrategy, SupportTier,
+    classify_browser, lookup_browser_spec, native_scrollbar_thickness, resolve_browser_viewports,
+    resolve_browser_viewports_with_registered,
+};
+
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;

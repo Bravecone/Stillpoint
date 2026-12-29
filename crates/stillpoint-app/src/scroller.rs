@@ -17,7 +17,7 @@ use stillpoint_output::{BgraImage, copy_with_png, current_local_timestamp, save_
 use stillpoint_record::WindowPart;
 use stillpoint_scroll::run::{Auto, Check, End, Hand, Page, Trouble, Verdict, Wish};
 use stillpoint_scroll::spool::Spool;
-use stillpoint_scroll::stitch::{Added, Frame, Sink, Stitcher};
+use stillpoint_scroll::stitch::{Added, Sink, Stitcher};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, TerminateProcess};
@@ -25,7 +25,7 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::boundary::{Boundary, Phase};
-use crate::scroll_drive::{LivePage, takes_messages};
+use crate::scroll_drive::{LivePage, Watch, takes_messages};
 use crate::scroller_ui::{Button, ScrollBar, Stage, View};
 
 /// The job is here.
@@ -39,15 +39,18 @@ const WTS_SESSION_LOCK: usize = 7;
 pub const HAND_HINT: &str = "Scroll down slowly to the end, then press Finish.";
 const LOST: &str = "This part does not fit. Scroll back a little, then go on more slowly.";
 const CHANGED: &str = "The page changed while it was scrolled. Look the picture over before you use it.";
+const MIXED: &str = "Something here does not scroll. Cancel, and mark only the part that scrolls.";
+const MIXED_NOTE: &str = "Something that does not scroll is mixed into it. Mark only the part that scrolls.";
 const NOTHING_MOVED: &str = "Nothing scrolled. Switch to Manual, or finish with this part.";
 
-const TROUBLES: [(Trouble, &str); 7] = [
+const TROUBLES: [(Trouble, &str); 8] = [
     (Trouble::NoFit, "The next part does not fit. Try again, or switch to Manual."),
     (Trouble::Elsewhere, "Scroll back to the last captured part, then try again."),
     (Trouble::NotShown, "Something else scrolls here, not the marked area."),
     (Trouble::AllAlike, "All rows look the same, so the parts cannot be joined safely."),
     (Trouble::TooLow, "The marked area is too low for the steps of this program."),
     (Trouble::TopNotReached, "The top was not reached. Try again to start from here."),
+    (Trouble::Mixed, MIXED),
     (Trouble::Stuck, "The content stopped before its end. Try again, or switch to Manual."),
 ];
 
@@ -212,10 +215,10 @@ const REST: Duration = Duration::from_millis(700);
 
 /// Follows somebody who scrolls by hand. Whenever both rest, the picture is compared with the
 /// position that the program tells; `changed` is set if they do not agree.
-fn by_hand(page: &mut LivePage, out: &mut Stitcher<Out>, max_rows: usize, shared: &Shared, changed: &mut bool) -> Result<End, String> {
+fn by_hand(page: &mut LivePage, early: Option<Watch>, out: &mut Stitcher<Out>, max_rows: usize, shared: &Shared, changed: &mut bool) -> Result<End, String> {
     let mut hand = Hand::default();
-    let watch = page.watch()?;
-    let mut check = Check::default();
+    let watch = page.watch_on(early)?;
+    let (mut check, mut told) = (Check::default(), false);
     let (mut place, mut since) = (out.top(), Instant::now());
     shared.say(Some(HAND_HINT), false);
     loop {
@@ -248,7 +251,17 @@ fn by_hand(page: &mut LivePage, out: &mut Stitcher<Out>, max_rows: usize, shared
                 _ => {}
             }
         }
-        let f = Frame::new(page.picture()?);
+        // The program says what scrolls a moment after the first picture.
+        if out.pane().is_none() && let Some(p) = watch.pane().filter(|_| out.joined.is_empty() && !told) {
+            told = true;
+            if out.set_pane(p)? {
+                hand = Hand::default();
+            }
+        }
+        if out.is_mixed() {
+            return Ok(End::Stopped(Trouble::Mixed));
+        }
+        let f = out.frame(page.picture()?)?;
         if out.height() + f.image.h * 4 / 5 > max_rows && out.last().is_some() {
             return Ok(End::Limit);
         }
@@ -276,6 +289,8 @@ struct Done {
 
 /// `None` if it was cancelled.
 fn capture(job: &ScrollJob, page: &mut LivePage, shared: &Shared) -> Result<Option<Done>, String> {
+    // Asked already now, so that the answer is there when somebody begins to scroll by hand.
+    let mut early = page.watch().ok();
     if shared.decision(Stage::Setup) == Some(Ask::Cancel) {
         return Ok(None);
     }
@@ -292,8 +307,9 @@ fn capture(job: &ScrollJob, page: &mut LivePage, shared: &Shared) -> Result<Opti
     loop {
         let mut pending = 0;
         let end = if shared.view().hand {
-            by_hand(page, &mut out, max_rows, shared, &mut changed)
+            by_hand(page, early.take(), &mut out, max_rows, shared, &mut changed)
         } else {
+            early = None;
             page.find_position().and_then(|()| {
                 let mut auto = Auto::new(page, &mut out, max_rows);
                 let first = if std::mem::take(&mut to_top) { auto.to_top()? } else { None };
@@ -331,14 +347,14 @@ fn capture(job: &ScrollJob, page: &mut LivePage, shared: &Shared) -> Result<Opti
         }
     }
     shared.change(|s| (s.view.stage, s.view.message, s.view.warning) = (Stage::Finishing, None, false));
-    let (sink, _) = out.finish()?;
+    let (sink, _, mixed) = out.finish()?;
     let rows = sink.spool.finish()?;
     let head = sink.head;
     let preview = Preview::build(width as u32, (head.len() / width / 4) as u32, |x, y| {
         let at = (y as usize * width + x as usize) * 4;
         [head[at], head[at + 1], head[at + 2]]
     });
-    let note = note.or(changed.then(|| CHANGED.into()));
+    let note = mixed.then(|| MIXED_NOTE.into()).or(note).or(changed.then(|| CHANGED.into()));
     Ok(Some(Done { path, rows, preview, note }))
 }
 

@@ -4036,7 +4036,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stillpoint-annotate"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "serde",
  "stillpoint-output",
@@ -4044,7 +4044,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-app"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "png",
  "serde",
@@ -4064,7 +4064,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-capture"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "stillpoint-core",
  "stillpoint-output",
@@ -4074,7 +4074,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-core"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4083,7 +4083,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-ipc"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "serde_json",
  "stillpoint-core",
@@ -4093,7 +4093,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-output"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "png",
  "stillpoint-core",
@@ -4102,8 +4102,9 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-overlay"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
+ "serde_json",
  "stillpoint-annotate",
  "stillpoint-capture",
  "stillpoint-core",
@@ -4116,7 +4117,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-record"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "gif",
  "stillpoint-core",
@@ -4125,7 +4126,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-scroll"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "flate2",
  "png",
@@ -4133,7 +4134,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-settings"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "serde_json",
  "slint",
@@ -4146,7 +4147,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-setup"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "serde_json",
  "stillpoint-core",
@@ -4155,7 +4156,7 @@ dependencies = [
 
 [[package]]
 name = "stillpoint-windows"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "stillpoint-core",
  "windows",

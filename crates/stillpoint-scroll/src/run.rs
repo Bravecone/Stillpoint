@@ -1,6 +1,6 @@
 //! Scrolls and collects pictures until the end is reached or something does not fit.
 
-use crate::stitch::{Added, Frame, Image, Motion, Sink, Stitcher, motion, torn};
+use crate::stitch::{Added, Frame, Image, Motion, Pane, Sink, Stitcher, motion, torn};
 
 /// Where a scrollable area is, as the program that owns it says.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +38,10 @@ pub trait Page {
     /// `None` if the program does not say it.
     fn position(&mut self) -> Option<Position>;
     fn go(&mut self, percent: f64) -> Result<(), String>;
+    /// The part of the area that scrolls, if the program says it and it is not all of it.
+    fn pane(&mut self) -> Option<Pane> {
+        None
+    }
     /// Milliseconds since any moment.
     fn clock(&self) -> u64;
     fn nap(&mut self, ms: u64);
@@ -46,7 +50,7 @@ pub trait Page {
     fn progress(&mut self, rows: usize, segments: usize);
 }
 
-/// Why it did not go on. The picture up to there is right in every case.
+/// Why it did not go on. The picture up to there is right, except with [`Trouble::Mixed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trouble {
     /// The pictures have nothing in common, or not enough to be sure.
@@ -62,6 +66,9 @@ pub enum Trouble {
     TopNotReached,
     /// Nothing moves any more, but the program says that there is more to come.
     Stuck,
+    /// Something that stays in place could not be told from the content, and is in the picture more
+    /// than once. This is the only case in which the picture made so far is not right.
+    Mixed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,7 +194,8 @@ impl<'a, S: Sink, P: Page> Auto<'a, S, P> {
 
     fn frame(&mut self) -> Res<Frame> {
         self.notes.pictures += 1;
-        Ok(Frame::new(self.page.picture()?))
+        let i = self.page.picture()?;
+        Ok(self.out.frame(i)?)
     }
 
     /// Waits until the content rests: three equal pictures, 40 ms apart. After a turn of the wheel
@@ -280,8 +288,11 @@ impl<'a, S: Sink, P: Page> Auto<'a, S, P> {
     /// The pictures decide. Only if they cannot, the scroll position is asked, and then it has to
     /// have come to rest, because it can be late.
     fn down(&mut self) -> Res<End> {
+        if let Some(p) = self.page.pane() {
+            self.out.set_pane(p)?;
+        }
         let first = self.settled(0)?;
-        let h = first.image.h as f64;
+        let mut h = first.image.h as f64;
         let known = self.out.last().is_none_or(|l| l.same_as(&first)) || {
             // Something is there already: the area has to show a part of it, or what follows it.
             matches!(motion(self.out.last().expect("a picture"), &first, None), Motion::Moved(_))
@@ -318,6 +329,11 @@ impl<'a, S: Sink, P: Page> Auto<'a, S, P> {
             let by_wheel = !std::mem::take(&mut self.paused);
             let top = self.out.top();
             let mut added = self.out.add(f, None)?;
+            // Without a pane that turned out to be wrong, the pictures are larger.
+            h = self.out.last().map_or(h, |l| l.image.h as f64);
+            if self.out.is_mixed() {
+                return Ok(End::Stopped(Trouble::Mixed));
+            }
             let wheel = (per_notch * turned as f64).round() as i32;
             if !matches!(added, Added::Rows(_) | Added::Known) {
                 let position = if inside { None } else { self.position()?.map(|p| p.row()) };
@@ -576,7 +592,7 @@ impl Hand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stitch::tests::{bar, differs, gallery, glass, glass_ground, list, page, paint, random, table};
+    use crate::stitch::tests::{PANE, TOLD, WIDE, bar, differs, panes, panes_whole, gallery, glass, glass_ground, list, page, paint, random, table};
 
     const HIGH: usize = 400;
 
@@ -696,7 +712,8 @@ mod tests {
     }
 
     fn finish(out: Stitcher<Vec<u8>>, w: usize) -> Image {
-        let (px, h) = out.finish().unwrap();
+        let (px, h, mixed) = out.finish().unwrap();
+        assert!(!mixed);
         Image { w, h, px }
     }
 
@@ -1202,5 +1219,137 @@ mod tests {
         let mut s = Sim::new(page(500, HIGH, 3));
         let (e, got) = capture(&mut s, false, 60_000);
         assert_eq!((e, got.h), (End::Reached, HIGH), "nothing to scroll");
+    }
+
+    /// The invented program with three columns, of which one scrolls, or all of it, or another one.
+    struct Columns {
+        s: Sim,
+        told: Option<Pane>,
+        /// Draws the area at a row.
+        draw: Box<dyn Fn(&Image, usize) -> Image>,
+    }
+
+    impl Columns {
+        fn new(content: Image, told: Option<Pane>, draw: impl Fn(&Image, usize) -> Image + 'static) -> Self {
+            Self { s: Sim::new(content), told, draw: Box::new(draw) }
+        }
+
+        fn capture(&mut self) -> (End, Image, Option<Pane>, Notes) {
+            let mut out = Stitcher::new(Vec::new());
+            let mut a = Auto::new(self, &mut out, 60_000);
+            let e = a.run().unwrap();
+            let (notes, pane) = (a.notes, out.pane());
+            (e, finish(out, 800), pane, notes)
+        }
+    }
+
+    impl Page for Columns {
+        fn picture(&mut self) -> Result<Image, String> {
+            self.s.now += 5;
+            Ok((self.draw)(&self.s.content, self.s.at(self.s.now)))
+        }
+        fn turn(&mut self, n: i32) -> Result<(), String> { self.s.turn(n) }
+        fn position(&mut self) -> Option<Position> { self.s.position() }
+        fn go(&mut self, p: f64) -> Result<(), String> { self.s.go(p) }
+        fn pane(&mut self) -> Option<Pane> { self.told }
+        fn clock(&self) -> u64 { self.s.clock() }
+        fn nap(&mut self, ms: u64) { self.s.nap(ms) }
+        fn wish(&mut self) -> Wish { Wish::GoOn }
+        fn progress(&mut self, _: usize, _: usize) {}
+    }
+
+    /// Its rows end higher than those of the area, so the end is reached before the last ones.
+    fn columns(content: &Image, y: usize) -> Image {
+        panes(content, y.min(content.h - PANE.h), 5)
+    }
+
+    #[test]
+    fn one_of_three_columns_scrolls() {
+        for seed in 1..4 {
+            for told in [Some(TOLD), None] {
+                let mut c = Columns::new(page(WIDE, 4000, seed), told, columns);
+                c.s.loaded = 4000 - PANE.h + HIGH;
+                let (e, got, pane, notes) = c.capture();
+                let whole = panes_whole(&c.s.content, 5, if told.is_some() { 586 } else { 588 });
+                assert_eq!((e, got.h, differs(&got, &whole)), (End::Reached, whole.h, None), "{seed} {told:?} {notes:?}");
+                assert_eq!(pane, told);
+            }
+        }
+    }
+
+    /// The pane that was told is a box in the page, and the page scrolls with the box in it.
+    #[test]
+    fn a_pane_that_moves_with_the_page_is_forgotten() {
+        for seed in 1..4 {
+            let whole = page(800, 4000, seed);
+            let told = Pane { x: 200, y: 100, w: 400, h: 200 };
+            let mut c = Columns::new(whole.clone(), Some(told), |p, y| p.crop(0, y, 800, 600));
+            c.s.loaded = 4000 - 600 + HIGH;
+            let (e, got, pane, notes) = c.capture();
+            assert_eq!((e, got.h, differs(&got, &whole), pane), (End::Reached, 4000, None, None), "{seed} {notes:?}");
+        }
+    }
+
+    /// By hand, another column is scrolled than the one that was told, which is known a little later.
+    #[test]
+    fn by_hand_any_column_can_be_scrolled() {
+        for (told, first) in [(Some(TOLD), false), (Some(TOLD), true), (Some(Pane { x: 160, y: 62, w: 200, h: 524 }), true), (None, true)] {
+            let content = page(WIDE, 3000, 6);
+            let mut out = Stitcher::new(Vec::new());
+            let mut hand = Hand::default();
+            if let Some(p) = told.filter(|_| first) {
+                out.set_pane(p).unwrap();
+            }
+            for y in (0..=2000).step_by(25) {
+                for k in 0..3 {
+                    let f = out.frame(panes(&content, y, 5)).unwrap();
+                    let r = hand.picture(&mut out, f).unwrap();
+                    assert!(!matches!(r, Some(Added::Lost | Added::Ambiguous(..))), "{told:?} {r:?} at {y}");
+                    if let Some(p) = told.filter(|_| !first && y == 0 && k == 1) {
+                        assert!(out.set_pane(p).unwrap());
+                        hand = Hand::default();
+                    }
+                }
+            }
+            let right = told == Some(TOLD);
+            assert_eq!(out.pane().is_some(), right);
+            let mut whole = panes_whole(&content.crop(0, 0, WIDE, 2000 + PANE.h), 5, if right { 586 } else { 588 });
+            // The scroll bar knows of all the rows.
+            let real = panes(&content, 0, 5);
+            for y in 0..(if right { 586 } else { 588 }) {
+                let at = (y * 800 + PANE.x + WIDE) * 4;
+                whole.px[at..(y + 1) * 3200].copy_from_slice(&real.px[at..(y + 1) * 3200]);
+            }
+            let got = finish(out, 800);
+            assert_eq!((got.h, differs(&got, &whole)), (whole.h, None), "{told:?} {first}");
+        }
+    }
+
+    /// After the end of a pane the wheel moves what is around it. That is no content of the pane.
+    #[test]
+    fn what_is_around_the_pane_is_not_joined_when_it_moves() {
+        let (content, outside) = (page(WIDE, 1400, 8), page(800, 2000, 9));
+        let mut out = Stitcher::new(Vec::new());
+        out.set_pane(Pane { x: 200, y: 100, w: WIDE, h: 400 }).unwrap();
+        let view = |inner: usize, outer: usize| {
+            let mut i = outside.crop(0, outer, 800, 600);
+            for r in 0..400usize {
+                if let Some(y) = (r + 100).checked_sub(outer) {
+                    i.px[(y * 800 + 200) * 4..][..WIDE * 4].copy_from_slice(content.row(inner + r));
+                }
+            }
+            i
+        };
+        for y in (0..=1000).step_by(200) {
+            let f = out.frame(view(y, 0)).unwrap();
+            assert!(matches!(out.add(f, None).unwrap(), Added::Rows(_)));
+        }
+        for outer in [40, 80] {
+            let f = out.frame(view(1000, outer)).unwrap();
+            assert_eq!(out.add(f, None).unwrap(), Added::Lost, "{outer}");
+        }
+        let got = finish(out, 800);
+        assert_eq!(got.h, 600 + 1000);
+        assert_eq!(differs(&got.crop(200, 100, WIDE, 1400), &content), None);
     }
 }

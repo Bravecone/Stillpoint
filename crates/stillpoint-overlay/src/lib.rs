@@ -12,11 +12,14 @@
 //! - Guaranteed irreversible flattened opaque redaction via `flatten_annotations_high_quality`
 
 pub mod aperture_ui;
+pub mod browser_target;
 pub mod d2d_draw;
 pub mod editor;
 mod icons;
 mod marks;
 mod record_bar;
+
+use crate::browser_target::{BrowserTargetCache, HoverTarget};
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -583,6 +586,7 @@ impl D2DRenderer {
         vb: Rect,
         engine: &SelectionEngine,
         annotate_mode: bool,
+        is_browser_content: bool,
         show_magnifier: bool,
         cursor: Point,
         monitors: &[MonitorInfo],
@@ -785,9 +789,16 @@ impl D2DRenderer {
                         ui.active_tool.display_name().to_ascii_uppercase()
                     }
                 } else if annotate_mode {
-                    "ANNOTATE".into()
+                    if is_browser_content && !matches!(engine.state, SelectionState::Dragging { .. })
+                    {
+                        "ANNOTATE · CONTENT".into()
+                    } else {
+                        "ANNOTATE".into()
+                    }
                 } else if matches!(engine.state, SelectionState::Dragging { .. }) {
                     "REGION".into()
+                } else if is_browser_content {
+                    "BROWSER CONTENT".into()
                 } else {
                     "WINDOW".into()
                 };
@@ -892,7 +903,7 @@ impl D2DRenderer {
                 let hint_txt = if let Some(hint) = &record_hint {
                     hint
                 } else if ui.scrolling {
-                    "Scrolling capture  ·  Drag over the part that scrolls  ·  Click: Window  ·  [Tab] Cycle  ·  [M] Magnifier  ·  [Esc] Cancel"
+                    "Scrolling capture  ·  Click: Webpage or Window  ·  Drag: Region  ·  [Tab] Cycle  ·  [M] Magnifier  ·  [Esc] Cancel"
                 } else if annotate_mode {
                     "Click: Window  ·  Drag: Region  ·  [Space] Quick  ·  [Tab] Cycle  ·  [M] Magnifier  ·  [Esc] Cancel"
                 } else if ui.quick_adjust_mode {
@@ -1089,6 +1100,8 @@ struct OverlayState<'a> {
     monitors: Vec<MonitorInfo>,
     scale: f32,
     snapshot: &'a WindowSnapshot,
+    browser_cache: BrowserTargetCache<'a>,
+    hovered_target: Option<HoverTarget>,
     engine: SelectionEngine,
     renderer: D2DRenderer,
     annotate_mode: bool,
@@ -1188,12 +1201,19 @@ impl<'a> OverlayState<'a> {
             && self.layout.as_ref().is_some_and(|l| l.contains_any(p))
     }
 
-    /// The window to offer under the pointer; none while an area is wanted.
-    fn window_under(&self, p: Point) -> Option<Rect> {
+    fn browser_content_enabled(&self) -> bool {
+        self.ui.recording.is_none()
+    }
+
+    /// The window (or nested browser content viewport) to offer under the pointer;
+    /// none while a fixed region is requested or the pointer is on the choosing bar.
+    fn resolve_hover_target(&mut self, p: Point) -> Option<HoverTarget> {
         if self.choice.wanted == Some(RecordMode::Region) || self.on_choosing_bar(p) {
             return None;
         }
-        self.snapshot.hit_at(p.x, p.y, self.cycle_index).map(|w| w.bounds)
+        let enabled = self.browser_content_enabled();
+        self.browser_cache
+            .resolve_target(self.snapshot, self.vb, p, self.cycle_index, enabled)
     }
 
     fn is_in_quick_adjust_phase(&self) -> bool {
@@ -1653,10 +1673,17 @@ fn repaint(state: &mut OverlayState) {
         (r.mode, r.can_go_back) = (mode, can_go_back);
     }
     let draft = state.current_draft_item();
+    let is_browser_content = matches!(
+        state.engine.state,
+        SelectionState::Hover { .. } | SelectionState::Pressed { .. }
+    ) && state
+        .hovered_target
+        .is_some_and(|t| t.is_browser_content);
     state.renderer.render(
         state.vb,
         &state.engine,
         state.annotate_mode,
+        is_browser_content,
         state.show_magnifier,
         state.last_cursor,
         &state.monitors,
@@ -1964,8 +1991,13 @@ unsafe extern "system" fn overlay_wndproc(
                 let hit = state.layout.as_ref().filter(|_| on_bar).and_then(|l| l.hit_test(p));
                 state.ui.hovered_action = hit.map(|h| h.action.clone());
             }
-            let hit = state.window_under(p);
-            state.engine.mouse_move(p, hit, state.cycle_index);
+            let target = state.resolve_hover_target(p);
+            if matches!(state.engine.state, SelectionState::Hover { .. }) {
+                state.hovered_target = target;
+            }
+            state
+                .engine
+                .mouse_move(p, target.map(|t| t.rect), state.cycle_index);
             repaint(state);
             LRESULT(0)
         }
@@ -2221,9 +2253,14 @@ unsafe extern "system" fn overlay_wndproc(
             if let Some((rect, _rel, was_window)) = state.engine.mouse_up(p) {
                 state.picked_window = if was_window {
                     state
-                        .snapshot
-                        .hit_at(p.x, p.y, state.cycle_index)
-                        .map(|w| (w.hwnd, w.pid))
+                        .hovered_target
+                        .map(|t| (t.hwnd, t.pid))
+                        .or_else(|| {
+                            state
+                                .snapshot
+                                .hit_at(p.x, p.y, state.cycle_index)
+                                .map(|w| (w.hwnd, w.pid))
+                        })
                 } else {
                     None
                 };
@@ -2373,8 +2410,11 @@ unsafe extern "system" fn overlay_wndproc(
                 } else if vk == VK_TAB.0 && matches!(state.engine.state, SelectionState::Hover { .. })
                 {
                     state.cycle_index = state.cycle_index.wrapping_add(1);
-                    let hit = state.window_under(state.last_cursor);
-                    state.engine.set_hover(hit, state.cycle_index);
+                    let target = state.resolve_hover_target(state.last_cursor);
+                    state.hovered_target = target;
+                    state
+                        .engine
+                        .set_hover(target.map(|t| t.rect), state.cycle_index);
                     repaint(state);
                 }
                 return LRESULT(0);
@@ -2614,7 +2654,7 @@ fn drain_stray_wm_quit() {
 
 fn new_overlay_state<'a>(
     hwnd: HWND,
-    frozen: &FrozenDesktop,
+    frozen: &'a FrozenDesktop,
     snapshot: &'a WindowSnapshot,
     options: OverlayOptions,
     monitors: Vec<MonitorInfo>,
@@ -2629,8 +2669,10 @@ fn new_overlay_state<'a>(
     let mut pt = POINT::default();
     let _ = unsafe { GetCursorPos(&mut pt) };
     let start_pt = Point::new(pt.x, pt.y);
-    let init_hit = snapshot.hit_at(start_pt.x, start_pt.y, 0).map(|w| w.bounds);
-    engine.set_hover(init_hit, 0);
+    let mut browser_cache = BrowserTargetCache::new(frozen);
+    let browser_enabled = options.recording.is_none() && !options.scrolling;
+    let init_target = browser_cache.resolve_target(snapshot, vb, start_pt, 0, browser_enabled);
+    engine.set_hover(init_target.map(|t| t.rect), 0);
 
     let default_color = options
         .default_color_hex
@@ -2655,6 +2697,8 @@ fn new_overlay_state<'a>(
         monitors,
         scale: primary_scale,
         snapshot,
+        browser_cache,
+        hovered_target: init_target,
         engine,
         renderer,
         annotate_mode: options.start_in_annotate_mode && options.recording.is_none(),
@@ -2859,6 +2903,7 @@ pub fn benchmark_overlay_pipeline_hidden(
         vb,
         &engine,
         false,
+        false,
         true,
         Point::new(vb.left + 400, vb.top + 400),
         &monitors,
@@ -2935,6 +2980,8 @@ pub fn run_quick_adjust_self_test(
         monitors,
         scale,
         snapshot,
+        browser_cache: BrowserTargetCache::new(frozen),
+        hovered_target: None,
         engine,
         renderer,
         annotate_mode: false,
@@ -3236,9 +3283,9 @@ mod tests {
         assert_eq!(shown(), (Window, None), "a click takes a window at first");
         click(Region);
         assert_eq!(shown(), (Region, None));
-        assert_eq!(s().window_under(Point::new(300, 200)), None, "no window is offered for an area");
+        assert_eq!(s().resolve_hover_target(Point::new(300, 200)).map(|t| t.rect), None, "no window is offered for an area");
         click(Window);
-        assert_eq!(s().window_under(Point::new(300, 200)), Some(window));
+        assert_eq!(s().resolve_hover_target(Point::new(300, 200)).map(|t| t.rect), Some(window));
         assert_eq!(shown(), (Window, None));
 
         // The reported case: window, whole screen, back to the window.
@@ -3394,6 +3441,152 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    fn browser_content_nested_selection_contracts_expands_and_preserves_region_drag() {
+        use stillpoint_windows::{DetectedWindow, ElevationStatus};
+
+        register_overlay_class().unwrap();
+        let screen = Rect::new(0, 0, 1280, 800);
+        let frozen = FrozenDesktop::Cpu {
+            desktop: stillpoint_capture::CpuFrozenDesktop {
+                virtual_bounds: screen,
+                image: stillpoint_output::BgraImage {
+                    width: 1280,
+                    height: 800,
+                    bgra: vec![48; 1280 * 800 * 4],
+                },
+            },
+            backend: stillpoint_capture::CaptureBackend::GdiBitBlt,
+        };
+        let browser_win = Rect::new(80, 40, 1180, 760);
+        let content_vp = Rect::new(84, 160, 1160, 756);
+        let non_browser = Rect::new(20, 20, 1240, 780);
+        let snapshot = WindowSnapshot {
+            windows: vec![
+                DetectedWindow {
+                    hwnd: 101,
+                    pid: 1001,
+                    bounds: browser_win,
+                    raw_rect: browser_win,
+                    used_dwm_bounds: true,
+                    is_maximized: false,
+                    elevation: ElevationStatus::Normal,
+                },
+                DetectedWindow {
+                    hwnd: 202,
+                    pid: 2002,
+                    bounds: non_browser,
+                    raw_rect: non_browser,
+                    used_dwm_bounds: true,
+                    is_maximized: false,
+                    elevation: ElevationStatus::Normal,
+                },
+            ],
+            stats: Default::default(),
+        };
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                OVERLAY_CLASS,
+                w!("Browser content test"),
+                WS_POPUP,
+                0,
+                0,
+                1280,
+                800,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let monitors = vec![MonitorInfo {
+            is_primary: true,
+            bounds: screen,
+            work_area: screen,
+            ..enumerate_monitors()[0].clone()
+        }];
+        let mut state = new_overlay_state(
+            hwnd,
+            &frozen,
+            &snapshot,
+            OverlayOptions::default(),
+            monitors,
+            1.0,
+        )
+        .unwrap();
+        state.browser_cache.seed(101, vec![content_vp]);
+        state.browser_cache.seed(202, vec![]);
+
+        let move_to = |st: &mut OverlayState, p: Point| {
+            st.last_cursor = p;
+            let target = st.resolve_hover_target(p);
+            if matches!(st.engine.state, SelectionState::Hover { .. }) {
+                st.hovered_target = target;
+            }
+            st.engine.mouse_move(p, target.map(|t| t.rect), st.cycle_index);
+            repaint(st);
+        };
+
+        // 1. Hover over browser tabs/address bar -> full browser window highlighted
+        move_to(&mut state, Point::new(400, 90));
+        assert_eq!(state.engine.active_rect(), Some(browser_win));
+        assert!(!state.hovered_target.unwrap().is_browser_content);
+
+        // 2. Move into rendered webpage -> contracts immediately to content viewport
+        move_to(&mut state, Point::new(400, 320));
+        assert_eq!(state.engine.active_rect(), Some(content_vp));
+        assert!(state.hovered_target.unwrap().is_browser_content);
+
+        // 3. Move onto right scrollbar strip -> expands back to full browser window
+        move_to(&mut state, Point::new(1170, 320));
+        assert_eq!(state.engine.active_rect(), Some(browser_win));
+        assert!(!state.hovered_target.unwrap().is_browser_content);
+
+        // 4. Move back over tabs/bookmarks -> remains full browser window
+        move_to(&mut state, Point::new(300, 120));
+        assert_eq!(state.engine.active_rect(), Some(browser_win));
+        assert!(!state.hovered_target.unwrap().is_browser_content);
+
+        // 5. Click inside webpage -> captures content viewport while keeping browser HWND/PID
+        move_to(&mut state, Point::new(500, 400));
+        state.engine.mouse_down(Point::new(500, 400));
+        let (picked_rect, _, was_win) = state.engine.mouse_up(Point::new(501, 400)).unwrap();
+        assert_eq!(picked_rect, content_vp);
+        assert!(was_win);
+        assert_eq!(state.hovered_target.map(|t| (t.hwnd, t.pid)), Some((101, 1001)));
+
+        // 6. Click-and-drag inside webpage still selects arbitrary region unchanged
+        state.engine = SelectionEngine::new(screen, 4);
+        move_to(&mut state, Point::new(300, 300));
+        state.engine.mouse_down(Point::new(300, 300));
+        move_to(&mut state, Point::new(540, 480));
+        let (drag_rect, _, was_win_drag) = state.engine.mouse_up(Point::new(540, 480)).unwrap();
+        assert_eq!(drag_rect, Rect::new(300, 300, 540, 480));
+        assert!(!was_win_drag);
+
+        // 7. Hovering outside browser over non-browser window retains ordinary window detection
+        state.engine = SelectionEngine::new(screen, 4);
+        move_to(&mut state, Point::new(40, 40));
+        assert_eq!(state.engine.active_rect(), Some(non_browser));
+        assert!(!state.hovered_target.unwrap().is_browser_content);
+        assert_eq!(state.hovered_target.unwrap().hwnd, 202);
+
+        // 8. Scrolling capture mode also reuses browser content detection while keeping browser HWND
+        state.ui.scrolling = true;
+        state.engine = SelectionEngine::new(screen, 4);
+        move_to(&mut state, Point::new(400, 320));
+        assert_eq!(state.engine.active_rect(), Some(content_vp));
+        assert!(state.hovered_target.unwrap().is_browser_content);
+        assert_eq!(state.hovered_target.map(|t| (t.hwnd, t.pid)), Some((101, 1001)));
+        move_to(&mut state, Point::new(400, 90));
+        assert_eq!(state.engine.active_rect(), Some(browser_win));
+        assert!(!state.hovered_target.unwrap().is_browser_content);
+
         let _ = unsafe { DestroyWindow(hwnd) };
     }
 }

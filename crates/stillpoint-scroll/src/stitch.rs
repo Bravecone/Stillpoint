@@ -6,8 +6,9 @@
 //! accepted only if it explains nearly everything and no other one does nearly as well. In every
 //! other case the caller is told, and the picture made so far stays as it is.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Image {
@@ -31,6 +32,20 @@ impl Image {
     }
 }
 
+/// The part of the area that scrolls, where something else stays in place around it. Programs round
+/// its size, so it begins and ends [`Pane::EDGE`] rows inside of what they say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pane {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+impl Pane {
+    pub const EDGE: usize = 2;
+}
+
 const CELL: usize = 8;
 /// So many cells, in so many rows, have to agree on a distance.
 const MIN_CELLS: usize = 40;
@@ -52,6 +67,8 @@ pub struct Frame {
     pub image: Image,
     across: usize,
     cells: Vec<u64>,
+    /// The whole area, if `image` is only the pane in it.
+    around: Option<Arc<Image>>,
 }
 
 fn number(cell: &[u8]) -> u64 {
@@ -63,6 +80,11 @@ fn number(cell: &[u8]) -> u64 {
     n
 }
 
+/// The same in half the room, and never 0.
+fn short(number: u64) -> u32 {
+    (number >> 32) as u32 | 1
+}
+
 impl Frame {
     pub fn new(image: Image) -> Self {
         let across = image.w.div_ceil(CELL);
@@ -72,7 +94,12 @@ impl Frame {
                 cells.push(number(c));
             }
         }
-        Self { image, across, cells }
+        Self { image, across, cells, around: None }
+    }
+
+    fn of_pane(all: Image, p: Pane) -> Self {
+        let part = Self::new(all.crop(p.x, p.y, p.w, p.h));
+        Self { around: Some(Arc::new(all)), ..part }
     }
 
     fn at(&self, y: usize, x: usize) -> u64 {
@@ -220,6 +247,203 @@ fn release_content(a: &Frame, b: &Frame, d: i32, still: &mut [bool], bars: &mut 
             }
         }
     }
+}
+
+/// Columns beside the content that stay in place, however little is on them: a list, a menu, or a
+/// scroll bar. What moves with the content is in the other picture `d` rows further up, without
+/// exception; so one edge that stayed instead is a proof, unless it belongs to a header or a footer.
+/// `covered` are the heights of a header and a footer that shine through, and `before` the columns
+/// known so far. Whatever is in such a column does not move. Also gives the rows between a header
+/// and a footer, and the row where the footer begins.
+fn hold_columns(a: &Frame, b: &Frame, d: i32, covered: (usize, usize), before: &[bool], still: &mut [bool], bars: &mut [bool]) -> (Vec<bool>, Range<usize>, usize) {
+    let (h, w) = (a.image.h, a.across);
+    let at = |y: usize, by: i32, rows: &Range<usize>| usize::try_from(y as i64 + by as i64).ok().filter(|r| *r > rows.start && *r < rows.end);
+    let all = 0..h;
+    let pair = |i: &Frame, y: usize, x: usize| (i.at(y - 1, x), i.at(y, x));
+    let moved = |y: usize, x: usize| b.tells(y, x) && !stays(a, b, y, x) && at(y, d, &all).is_some_and(|r| pair(a, r, x) == pair(b, y, x));
+    // An edge that stayed, although something else would be there if it had moved. `None` if the rows
+    // that would show it are not in these. One of the two that fits is enough: a button may cover the
+    // other.
+    let stuck = |y: usize, x: usize, rows: &Range<usize>| {
+        let there = [at(y, d, rows).map(|r| pair(a, r, x) != pair(b, y, x)), at(y, -d, rows).map(|r| pair(b, r, x) != pair(a, y, x))];
+        there.into_iter().flatten().reduce(|p, q| p && q).filter(|_| stays(a, b, y, x))
+    };
+    let moves: Vec<usize> = (0..w).map(|x| (1..h).filter(|y| moved(*y, x)).count()).collect();
+    // A header and a footer cover columns that move, too. They end at the last such edge.
+    let (mut top, mut bottom) = (covered.0, h - covered.1);
+    let carries: Vec<usize> = (0..w).filter(|x| moves[*x] >= 3).collect();
+    let covers = |y: usize| carries.iter().filter(|x| stuck(y, **x, &all) == Some(true)).count() * 4 > carries.len();
+    // The upper edge of a footer, whatever the content above it is.
+    let begins = |y: usize| (0..w).filter(|x| a.at(y, *x) == b.at(y, *x) && a.tells(y, *x) && b.tells(y, *x)).count() * 10 >= w * 9;
+    let mut floor = h;
+    for y in 1..h / 3 {
+        if covers(y) {
+            top = top.max(y + 1);
+        }
+        if begins(h - y) {
+            floor = h - y;
+        }
+        if covers(h - y) || begins(h - y) {
+            bottom = bottom.min(h - y);
+        }
+    }
+    // Up to the row where most of the content is another one: the edge itself is still the header's.
+    let equal = |y: usize| carries.iter().filter(|x| a.at(y, **x) == b.at(y, **x)).count() * 10 >= carries.len() * 9;
+    if carries.len() < 3 {
+        // Hardly anything shows a movement, so nothing proves that something does not move.
+        top = h;
+    }
+    if top > 0 {
+        while top < h && equal(top) {
+            top += 1;
+        }
+        top = (top + 1).min(h);
+    }
+    while bottom < h && bottom > top && equal(bottom - 1) {
+        bottom -= 1;
+    }
+    let bottom = bottom.max(top);
+    let rows = top..bottom;
+    let mut held = vec![false; w];
+    let mut idle = vec![false; w];
+    // A scroll bar: the round ends of its handle move, but not like the content.
+    const HANDLE: usize = 32;
+    let mut handle = vec![false; w];
+    for x in 0..w {
+        let (mut stayed, mut fits, mut other) = (0, 0, 0);
+        let (mut first, mut last, mut proof) = (h, 0, 0);
+        for y in top.max(1)..bottom {
+            let sure = stuck(y, x, &rows);
+            if sure == Some(true) {
+                stayed += 1;
+                (first, last) = (first.min(y), y);
+                // A button may hide the line that would have been there. That is a few edges at most.
+                let hidden = [d, -d].into_iter().filter_map(|by| at(y, by, &rows)).all(|r| still[r * w + x]);
+                proof += if y * 2 >= top + bottom { 0 } else if hidden { 1 } else { 8 };
+            } else if sure == Some(false) {
+                // Content that repeats itself looks as if it had stayed.
+                fits += 1;
+            } else if b.tells(y, x) && !stays(a, b, y, x) && !moved(y, x) {
+                other += 1;
+            }
+        }
+        // A button over plain ground is no column. Near the lower edge, it belongs to the end.
+        let tall = proof >= 8 && (last.saturating_sub(first)) * 6 >= h;
+        let known = before.get(x) == Some(&true);
+        held[x] = moves[x] * 10 <= stayed && other <= stayed && fits <= stayed && (tall || known) || known && moves[x] == 0 && other <= HANDLE;
+        idle[x] = moves[x] == 0 && (top..bottom).all(|y| a.at(y, x) == b.at(y, x)) && fits == 0 && (top.max(1)..bottom).any(|y| b.tells(y, x));
+        // Its two ends go down by the same distance while the content goes up, and the part of the way
+        // that it goes is no larger than its part of the height. The pane may be lower than the picture.
+        let ends = |i: &Frame| {
+            let mut edges = (top.max(1)..bottom).filter(|y| i.tells(*y, x) && !(stays(a, b, *y, x)));
+            edges.next().map(|first| (first as i32, edges.last().unwrap_or(first) as i32))
+        };
+        let slides = || ends(a).zip(ends(b)).is_some_and(|(a, b)| {
+            let (by, also) = (b.0 - a.0, b.1 - a.1);
+            let long = a.1 - a.0;
+            by.signum() == d.signum() && (by - also).abs() <= 3 && by.abs() < d.abs() && long >= 16
+                && by.abs() as i64 * h as i64 <= long as i64 * d.abs() as i64 * 3 / 2 + 2 * h as i64
+        });
+        handle[x] = moves[x] == 0 && fits <= stayed + other && other <= HANDLE && slides();
+    }
+    // The distance can hide the proof for the last word of a line. It stays with its neighbours.
+    for backwards in [false, true] {
+        let mut near = 0usize;
+        // Often it is at the right edge.
+        let mut beside = if backwards { 2 } else { 0usize };
+        for i in 0..w {
+            let x = if backwards { w - 1 - i } else { i };
+            held[x] |= near > 0 && idle[x] || beside > 0 && handle[x];
+            beside = if held[x] { 2 } else if moves[x] > 0 { 0 } else { beside.saturating_sub(1) };
+            near = if held[x] { 8 } else if moves[x] > 0 { 0 } else { near.saturating_sub(1) };
+        }
+    }
+    for x in (0..w).filter(|x| held[*x]) {
+        bars[x] = true;
+        (0..h).for_each(|y| still[y * w + x] = true);
+    }
+    (held, rows, if carries.len() < 3 { h } else { floor })
+}
+
+/// A cell between such a column and the content can have something of both, such as the edge of a
+/// scroll bar. Marks the columns of pixels in it that do not move with the content.
+fn hold_pixels(a: &Frame, b: &Frame, d: i32, rows: &Range<usize>, held: &[bool], before: &[bool]) -> Vec<bool> {
+    let (w, px) = (a.image.w, |i: &Image, y: usize, x: usize| u32::from_le_bytes(i.px[(y * i.w + x) * 4..][..4].try_into().expect("a pixel")));
+    let mut own = vec![false; w];
+    for x in (0..a.across).filter(|x| !held[*x]) {
+        let (left, right) = (x > 0 && held[x - 1], held.get(x + 1) == Some(&true));
+        if left == right {
+            continue;
+        }
+        let cell = x * CELL..((x + 1) * CELL).min(w);
+        let (mut any, mut end) = (false, cell.len());
+        for (n, p) in (0..cell.len()).map(|n| (n, if left { cell.start + n } else { cell.end - 1 - n })) {
+            let pair = |i: &Image, y: usize| (px(i, y - 1, p), px(i, y, p));
+            let (mut moved, mut other) = (false, before.get(p) == Some(&true));
+            for y in rows.start.max(1)..rows.end {
+                let here = pair(&b.image, y);
+                if here.0 == here.1 {
+                    continue;
+                }
+                let stays = here == pair(&a.image, y);
+                if let Some(from) = usize::try_from(y as i64 + d as i64).ok().filter(|r| *r > rows.start && *r < rows.end) {
+                    let fits = pair(&a.image, from) == here;
+                    moved |= fits && !stays;
+                    other |= !fits;
+                }
+            }
+            if moved {
+                end = n;
+                break;
+            }
+            any |= other;
+        }
+        for n in (0..end).filter(|_| any) {
+            own[if left { cell.start + n } else { cell.end - 1 - n }] = true;
+        }
+    }
+    own
+}
+
+/// Copies a cell, but not the columns of pixels in it that stay in place.
+fn put(to: &mut [u8], from: &[u8], own: Option<&[bool]>) {
+    match own.filter(|o| o.contains(&true)) {
+        Some(own) => to.chunks_exact_mut(4).zip(from.chunks_exact(4)).zip(own).filter(|(_, own)| !**own).for_each(|((to, from), _)| to.copy_from_slice(from)),
+        None => to.copy_from_slice(from),
+    }
+}
+
+/// For every column of pixels, the colour of most of these rows: the ground of what stays in place,
+/// without the text on it, but with the lines from top to bottom. Where there is none, as in a
+/// photo, the ground beside it.
+fn ground(i: &Image, rows: Range<usize>) -> Vec<u8> {
+    let mut best = vec![([0u8; 4], 0usize); i.w];
+    for y in rows.clone() {
+        for (b, p) in best.iter_mut().zip(i.row(y).chunks_exact(4)) {
+            if b.0 == p {
+                b.1 += 1;
+            } else if b.1 == 0 {
+                *b = ([p[0], p[1], p[2], p[3]], 1);
+            } else {
+                b.1 -= 1;
+            }
+        }
+    }
+    let mut count = vec![0usize; i.w];
+    for y in rows.clone() {
+        count.iter_mut().zip(&best).zip(i.row(y).chunks_exact(4)).for_each(|((n, b), p)| *n += (b.0 == p) as usize);
+    }
+    let sure = |x: &usize| count[*x] * 2 > rows.len();
+    let any = (0..i.w).find(sure).map_or([255; 4], |x| best[x].0);
+    let mut last = any;
+    (0..i.w)
+        .flat_map(|x| {
+            if sure(&x) {
+                last = best[x].0;
+            }
+            last
+        })
+        .collect()
 }
 
 /// The edges of `b` in these rows that are also in `a`, `d` rows further down.
@@ -591,6 +815,12 @@ enum State {
 struct Row {
     px: Vec<u8>,
     cells: Vec<State>,
+    /// The picture that each cell was first taken from
+    from: Vec<u32>,
+    /// It is an edge of something that provably stayed in place.
+    fixed: Vec<bool>,
+    /// What was seen here to move with the content, first and last, or 0: one of them belongs here.
+    proof: Vec<[u32; 2]>,
 }
 
 /// Takes finished rows, from top to bottom.
@@ -648,18 +878,150 @@ pub struct Stitcher<S: Sink> {
     by_hand: bool,
     /// The most rows held in memory at any time.
     pub most_rows: usize,
+    /// Only this part of the area scrolls. What is around it is shown once.
+    pane: Option<Pane>,
+    /// The first picture of the whole area, and the ground of what is beside the pane
+    around: Option<(Arc<Image>, Vec<u8>)>,
+    /// Those of them that provably stay in place, from the first picture on
+    held: Vec<bool>,
+    /// Columns of pixels beside them that stay, too, in a cell that is shared with the content
+    own: Vec<bool>,
+    /// The rows of the area between a header and a footer; empty as long as nothing is known.
+    between: Range<usize>,
+    /// Where a footer below them begins, or the height
+    floor: usize,
+    /// The ground of the bars
+    ground: Vec<u8>,
+    /// Columns that moved with the content in the last step
+    moving: Vec<bool>,
+    /// Counts the pictures.
+    number: u32,
+    /// Edges of something fixed that are in the finished rows although they do not belong there
+    pub traces: usize,
+    /// Cells of the finished rows that stayed in place, where something else was seen to move with
+    /// the content. What loads late and pushes the rest down replaces content, too, but moves.
+    pub missing: usize,
+    /// The last finished row
+    above: Option<Row>,
+    /// For the test that a mixed picture is noticed: columns that stay are not looked for.
+    #[cfg(test)]
+    pub blind: bool,
+    /// For the same test by hand: a header is thought to be no higher than a sixth.
+    #[cfg(test)]
+    pub narrow: bool,
 }
+
+/// So many traces are no chance any more: a word of a menu.
+pub const TRACES: usize = 24;
+
+/// And so many missing cells: a word, too. One row counts for a sixth of it at most.
+pub const MISSING: usize = 72;
 
 /// Rows at the lower edge that the next picture may replace.
 const EDGE: usize = 48;
 
 impl<S: Sink> Stitcher<S> {
     pub fn new(sink: S) -> Self {
-        Self { sink, last: None, top: 0, rows: VecDeque::new(), done: 0, first_height: 0, keep: 0, segments: 0, joined: Vec::new(), refused: None, covered: 0, changed: Vec::new(), bars: Vec::new(), stays: Vec::new(), glass: (0, 0), passing: false, by_hand: false, most_rows: 0 }
+        Self { sink, last: None, top: 0, rows: VecDeque::new(), done: 0, first_height: 0, keep: 0, segments: 0, joined: Vec::new(), refused: None, covered: 0, changed: Vec::new(), bars: Vec::new(), stays: Vec::new(), glass: (0, 0), passing: false, by_hand: false, most_rows: 0, pane: None, around: None, held: Vec::new(), own: Vec::new(), between: 0..0, floor: 0, ground: Vec::new(), moving: Vec::new(), number: 0, traces: 0, missing: 0, above: None, #[cfg(test)] blind: false, #[cfg(test)] narrow: false }
     }
 
+    /// Rows of the whole picture so far, with what is above and below the pane.
     pub fn height(&self) -> usize {
+        let outside = self.around.as_ref().zip(self.pane).map_or(0, |((all, _), p)| all.h - p.h);
+        self.content() + outside
+    }
+
+    fn content(&self) -> usize {
         (self.done + self.rows.len() as i64) as usize
+    }
+
+    /// Something that stays in place could not be told from the content: pieces of it are in the
+    /// finished rows, or the content is missing there.
+    pub fn is_mixed(&self) -> bool {
+        self.traces >= TRACES || self.missing >= MISSING
+    }
+
+    pub fn pane(&self) -> Option<Pane> {
+        self.pane
+    }
+
+    /// Only this part of the area scrolls, as the program says. It has to be told before anything
+    /// is joined, and is dropped if the first movement shows something else.
+    pub fn set_pane(&mut self, p: Pane) -> Result<bool, String> {
+        if !self.joined.is_empty() || self.pane.is_some() || p.w < 8 * CELL || p.h < 8 * CELL {
+            return Ok(false);
+        }
+        if let Some(l) = &self.last {
+            if p.x + p.w > l.image.w || p.y + p.h > l.image.h || (p.w, p.h) == (l.image.w, l.image.h) {
+                return Ok(false);
+            }
+            let all = l.image.clone();
+            self.restart();
+            self.pane = Some(p);
+            self.add(Frame::of_pane(all, p), None)?;
+        } else {
+            self.pane = Some(p);
+        }
+        Ok(true)
+    }
+
+    /// As if there had been no first picture.
+    fn restart(&mut self) {
+        (self.last, self.top, self.segments, self.pane, self.around) = (None, 0, 0, None, None);
+        self.rows.clear();
+    }
+
+    /// A picture of the area, or of the pane in it.
+    pub fn frame(&mut self, i: Image) -> Result<Frame, String> {
+        let Some(p) = self.pane.filter(|p| p.x + p.w <= i.w && p.y + p.h <= i.h && (p.w, p.h) != (i.w, i.h)) else { return Ok(Frame::new(i)) };
+        let f = Frame::of_pane(i, p);
+        // Nothing moves here, but something does beside it: another pane was meant.
+        if self.joined.is_empty() && let Some(l) = self.last.as_ref().filter(|l| l.same_as(&f)) {
+            let beside = |f: &Frame| Self::beside(f, p);
+            if l.around != f.around && beside(l).iter().zip(&beside(&f)).any(|(a, b)| matches!(motion(a, b, None), Motion::Moved(_))) {
+                return self.without_pane(f);
+            }
+        }
+        Ok(f)
+    }
+
+    /// Everything is used from now on, beginning with the first picture.
+    fn without_pane(&mut self, f: Frame) -> Result<Frame, String> {
+        let whole = |f: Frame| f.around.map_or_else(|| Frame::new(f.image), |all| Frame::new(Arc::unwrap_or_clone(all)));
+        let first = self.last.take().map(whole);
+        self.restart();
+        if let Some(first) = first {
+            self.add(first, None)?;
+        }
+        Ok(whole(f))
+    }
+
+    /// What is left and right of the pane, and above and below it.
+    fn beside(f: &Frame, p: Pane) -> Vec<Frame> {
+        let Some(all) = &f.around else { return Vec::new() };
+        let right = p.x + p.w;
+        [(0, 0, p.x, all.h), (right, 0, all.w - right, all.h), (p.x, 0, p.w, p.y), (p.x, p.y + p.h, p.w, all.h - p.y - p.h)]
+            .into_iter()
+            .filter(|(_, _, w, h)| *w >= 4 * CELL && *h >= 4 * CELL)
+            .map(|(x, y, w, h)| Frame::new(all.crop(x, y, w, h)))
+            .collect()
+    }
+
+    /// Whether what is around the pane moved like the content. Then the pane itself moved.
+    fn follows(&self, f: &Frame, d: i32) -> bool {
+        let Some((p, l)) = self.pane.zip(self.last.as_ref()).filter(|_| d != 0) else { return false };
+        if l.around == f.around {
+            return false;
+        }
+        Self::beside(l, p).iter().zip(&Self::beside(f, p)).any(|(a, b)| {
+            let (mut cells, mut rows) = (0, 0);
+            for y in 1.max(1 - d)..(a.image.h as i32).min(a.image.h as i32 - d) {
+                let (ya, yb) = ((y + d) as usize, y as usize);
+                let n = (0..a.across).filter(|x| b.tells(yb, *x) && !stays(a, b, yb, *x) && a.at(ya, *x) == b.at(yb, *x) && a.at(ya - 1, *x) == b.at(yb - 1, *x)).count();
+                (cells, rows) = (cells + n, rows + (n > 0) as usize);
+            }
+            cells >= MIN_CELLS && rows >= MIN_ROWS
+        })
     }
 
     /// Where the last accepted picture lies in the whole one.
@@ -674,6 +1036,7 @@ impl<S: Sink> Stitcher<S> {
     pub fn add(&mut self, f: Frame, expected: Option<(i32, i32)>) -> Result<Added, String> {
         let Some(last) = &self.last else {
             self.first_height = f.image.h as i64;
+            self.around = self.pane.zip(f.around.clone()).map(|(p, all)| (all.clone(), ground(&all, p.y..p.y + p.h)));
             // Scrolling back a little stays possible.
             self.keep = f.image.h * 2;
             self.merge(&f, None);
@@ -792,13 +1155,78 @@ impl<S: Sink> Stitcher<S> {
 
     /// Adds a picture whose distance is known.
     fn apply(&mut self, f: Frame, d: i32) -> Result<Added, String> {
+        if self.follows(&f, d) {
+            if self.joined.is_empty() {
+                let f = self.without_pane(f)?;
+                return self.add(f, None);
+            }
+            self.refused = Some(f);
+            return Ok(Added::Lost);
+        }
         let before = self.height();
         let last = self.last.take().expect("a first picture");
         // What is known now about the last picture: this part of it had stayed in place.
         let h = f.image.h as i32;
         let (mut still, mut bars) = fixed(&last, &f);
         release_content(&last, &f, d, &mut still, &mut bars);
-        if let Some(high) = glass(&last, &f, d, &still) {
+        let high = glass(&last, &f, d, &still);
+        let mut between = 0..f.image.h;
+        if d != 0 {
+            let covered = high.unwrap_or(self.glass);
+            #[cfg(test)]
+            let before = (still.clone(), bars.clone());
+            let floor;
+            (self.held, between, floor) = hold_columns(&last, &f, d, covered, &self.held, &mut still, &mut bars);
+            self.own = hold_pixels(&last, &f, d, &between, &self.held, &self.own);
+            #[cfg(test)]
+            if self.blind {
+                self.own.fill(false);
+                self.held.fill(false);
+                (still, bars) = before;
+            }
+            // A short step proves little, so what was there before still counts if it looks the same.
+            let known = std::mem::replace(&mut self.between, between.clone());
+            if !known.is_empty() {
+                let same = |mut rows: Range<usize>| rows.all(|y| (0..f.across).filter(|x| last.at(y, *x) == f.at(y, *x)).count() * 10 >= f.across * 9);
+                let now = if between.is_empty() { 0..f.image.h } else { between.clone() };
+                let start = if now.start < known.start && same(0..known.start) { known.start } else { now.start };
+                let end = if now.end > known.end && same(known.end..f.image.h) { known.end } else { now.end };
+                self.between = start..end;
+            }
+            #[cfg(test)]
+            if self.narrow {
+                self.between = 0..0;
+            }
+            if self.floor == 0 || self.floor == f.image.h {
+                self.floor = floor;
+            }
+        }
+        if bars.contains(&true) && (bars != self.bars || self.ground.is_empty()) {
+            self.ground = ground(&f.image, 0..f.image.h);
+        }
+        // Below the columns there is a border or a footer. It belongs to the end of the picture.
+        for y in (self.floor as i64).max(self.done)..self.first_height.min(self.content() as i64) {
+            for x in (0..f.across).filter(|x| self.held.get(*x) == Some(&true)) {
+                let cell = x * CELL * 4..((x + 1) * CELL * 4).min(f.image.w * 4);
+                self.rows[(y - self.done) as usize].px[cell.clone()].copy_from_slice(&self.ground[cell]);
+            }
+            for p in (0..self.own.len()).filter(|p| self.own[*p]) {
+                self.rows[(y - self.done) as usize].px[p * 4..p * 4 + 4].copy_from_slice(&self.ground[p * 4..p * 4 + 4]);
+            }
+        }
+        let pair = |i: &Frame, y: usize, x: usize| (i.at(y - 1, x), i.at(y, x));
+        // What stayed, although something else would be there if they had moved.
+        let stuck: Vec<bool> = (0..still.len())
+            .map(|i| {
+                let (y, x) = (i / f.across, i % f.across);
+                // A header or a footer covers what would be there, and proves nothing. At the lower
+                // edge, some controls leave out a line that only fits in part.
+                let at = |by: i32| usize::try_from(y as i32 + by).ok().filter(|r| between.contains(r) && r + EDGE < f.image.h);
+                let other = [at(d).map(|r| last.at(r, x) != f.at(y, x)), at(-d).map(|r| f.at(r, x) != last.at(y, x))];
+                d != 0 && last.at(y, x) == f.at(y, x) && other.into_iter().flatten().reduce(|p, q| p && q) == Some(true)
+            })
+            .collect();
+        if let Some(high) = high {
             self.glass = high;
         } else if d != 0 && self.glass != (0, 0) {
             // Is the content there again?
@@ -813,6 +1241,10 @@ impl<S: Sink> Stitcher<S> {
             still[..self.glass.0 * f.across].fill(true);
             let from = still.len() - self.glass.1 * f.across;
             still[from..].fill(true);
+        }
+        if d != 0 && self.by_hand && !self.between.is_empty() {
+            // The same for all of a header. At a footer, what is newer is better.
+            still[..self.between.start * f.across].fill(true);
         }
         self.stays.resize(still.len(), false);
         let inside = |y: i32| (0..h).contains(&y).then_some(y as usize);
@@ -832,9 +1264,12 @@ impl<S: Sink> Stitcher<S> {
                 let from_last = row.px[x * CELL * 4..].iter().zip(&last.image.row(y as usize)[x * CELL * 4..]).take(CELL * 4).all(|(a, b)| a == b);
                 // A header in the first picture is where it belongs.
                 let header = self.top + (y as i64) < self.first_height / 2 && !bars[x];
-                if still[y as usize * f.across + x] && !header && !moved && from_last && matches!(row.cells[x], State::Seen | State::Passing | State::Edge) {
+                // Something that moved until now, and sticks from here on, is where it belongs.
+                let natural = bars[x] && self.moving.get(x) == Some(&true);
+                if still[y as usize * f.across + x] && !header && !moved && from_last && !natural && matches!(row.cells[x], State::Seen | State::Passing | State::Edge) {
                     row.cells[x] = if bars[x] { State::Bar } else { State::Covered };
                 }
+                row.fixed[x] |= stuck[y as usize * f.across + x] && from_last && !natural && row.from[x] == self.number;
             }
         }
         if d < 0 {
@@ -844,7 +1279,36 @@ impl<S: Sink> Stitcher<S> {
         }
         self.top += d as i64;
         self.joined.push(d);
+        self.number += 1;
         self.merge(&f, Some((&last, d, &still, &bars)));
+        for y in 0..h as usize {
+            let Some(row) = usize::try_from(self.top + y as i64 - self.done).ok().and_then(|i| self.rows.get_mut(i)) else { continue };
+            for x in 0..f.across {
+                if row.from[x] == self.number {
+                    row.fixed[x] = stuck[y * f.across + x];
+                } else if row.fixed[x] && !still[y * f.across + x] {
+                    // Seen again, further up: it moved.
+                    let cell = x * CELL * 4..((x + 1) * CELL * 4).min(row.px.len());
+                    row.fixed[x] = row.px[cell.clone()] != f.image.row(y)[cell];
+                }
+            }
+        }
+        if d != 0 {
+            // Seen at two places of the area, and moved from one to the other: that is content.
+            let free = self.glass.0.max(self.between.start)..(f.image.h - self.glass.1).min(if self.between.is_empty() { f.image.h } else { self.between.end });
+            for y in free.start + 1..free.end {
+                let Some(from) = usize::try_from(y as i64 + d as i64).ok().filter(|r| *r > free.start && *r < free.end) else { continue };
+                let Some(row) = usize::try_from(self.top + y as i64 - self.done).ok().and_then(|i| self.rows.get_mut(i)) else { continue };
+                for x in 0..f.across {
+                    let cell = short(f.at(y, x));
+                    if f.tells(y, x) && !stays(&last, &f, y, x) && pair(&f, y, x) == pair(&last, from, x) && row.proof[x][0] != cell {
+                        let first = row.proof[x][0] == 0;
+                        row.proof[x][!first as usize] = cell;
+                    }
+                }
+            }
+            self.moving = (0..f.across).map(|x| !bars[x] && (1.max(1 - d)..h.min(h - d)).any(|y| f.tells(y as usize, x) && !stays(&last, &f, y as usize, x) && pair(&f, y as usize, x) == pair(&last, (y + d) as usize, x))).collect();
+        }
         self.last = Some(f);
         self.bars = bars;
         self.flush(self.keep)?;
@@ -875,7 +1339,7 @@ impl<S: Sink> Stitcher<S> {
         let at = |y: usize| usize::try_from(offset + y as i64).ok().filter(|at| *at < len);
         let cell = |x: usize| x * CELL * 4..((x + 1) * CELL * 4).min(f.image.w * 4);
         // Scrolled within what is there already: that shows nothing better.
-        let grows = self.top + h as i64 > self.height() as i64;
+        let grows = self.top + h as i64 > self.content() as i64;
         // In motion, a block of 64 x 32 pixels without anything on it may not be drawn yet.
         let across = w.div_ceil(8);
         let mut empty = vec![self.passing; across * h.div_ceil(32)];
@@ -884,14 +1348,23 @@ impl<S: Sink> Stitcher<S> {
         }
         let plain = |cell: &[u8]| cell.chunks_exact(4).all(|p| p == &cell[..4]);
         // Higher than one step by hand, so that every row is in it once. Buttons are often low.
-        let inner = |y: usize| (h / 6..h * 2 / 3).contains(&y);
+        // The bars of a browser and of a page can be higher than a sixth together. Then it begins a
+        // little below them, because a heading can stick there, too.
+        let free = if self.between.is_empty() { 0..h } else { self.between.clone() };
+        let free = (h / 6).max(free.start + free.len() / 12)..(h * 2 / 3).max(free.start + free.len() * 2 / 3);
+        let inner = |y: usize| free.contains(&y);
         let mut take = vec![false; h * w];
         let mut conflict = vec![false; h];
         for y in 0..h {
             let Some(row) = at(y).map(|i| &mut self.rows[i]) else { continue };
             // No header or footer reaches it.
             let middle = (h / 3..h * 2 / 3).contains(&y);
+            let first = self.top + (y as i64) < self.first_height;
             for x in 0..w {
+                // The first picture shows what is beside the content once, and as a whole.
+                if first && last.is_some() && self.held.get(x) == Some(&true) {
+                    continue;
+                }
                 // By hand every row comes through the inner part, where no header, footer, or button
                 // is. What was seen there is right, and nothing from outside replaces it.
                 let fixed = last.is_none_or(|l| l.2[y * w + x]);
@@ -902,8 +1375,9 @@ impl<S: Sink> Stitcher<S> {
                         if old && row.cells[x] == State::Sure {
                             continue;
                         }
-                        row.px[cell(x)].copy_from_slice(&f.image.row(y)[cell(x)]);
+                        put(&mut row.px[cell(x)], &f.image.row(y)[cell(x)], self.own.get(cell(x).start / 4..cell(x).end / 4).filter(|_| first));
                         row.cells[x] = if empty { State::Passing } else { State::Sure };
+                        row.from[x] = self.number;
                     } else {
                         // Plain ground is certain when it was there twice.
                         let first = empty && matches!(row.cells[x], State::Edge | State::Covered | State::Bar);
@@ -912,7 +1386,7 @@ impl<S: Sink> Stitcher<S> {
                     continue;
                 }
                 // Only above it, something can still have loaded late.
-                if self.by_hand && row.cells[x] == State::Sure && (self.passing || y >= h / 6) {
+                if self.by_hand && row.cells[x] == State::Sure && (self.passing || y >= free.start) {
                     continue;
                 }
                 if (row.cells[x] == State::Edge || row.cells[x] == State::Passing && !self.passing) && row.px[cell(x)] == f.image.row(y)[cell(x)] {
@@ -953,7 +1427,7 @@ impl<S: Sink> Stitcher<S> {
                     if !take[y * w + x] || rests || c == State::Covered || c == State::Edge && d * 4 > h as i32 {
                         continue;
                     }
-                    let near = |yy: usize| (x.saturating_sub(2)..(x + 3).min(w)).any(|xx| still[yy * w + xx]);
+                    let near = |yy: usize| (x.saturating_sub(2)..(x + 3).min(w)).any(|xx| still[yy * w + xx] && self.held.get(xx) != Some(&true));
                     if (y.saturating_sub(16)..(y + 17).min(h)).step_by(4).any(near) {
                         take[y * w + x] = false;
                     }
@@ -990,11 +1464,13 @@ impl<S: Sink> Stitcher<S> {
             if at == self.rows.len() {
                 let edge = |s: State| if matches!(s, State::Seen | State::Passing) && y + EDGE >= h { State::Edge } else { s };
                 let cells = (0..w).map(|x| edge(state(y, x))).collect();
-                self.rows.push_back(Row { px: f.image.row(y).to_vec(), cells });
+                self.rows.push_back(Row { px: f.image.row(y).to_vec(), cells, from: vec![self.number; w], fixed: vec![false; w], proof: vec![[0; 2]; w] });
                 self.most_rows = self.most_rows.max(self.rows.len());
             } else if let Some(row) = self.rows.get_mut(at) {
+                let first = self.top + (y as i64) < self.first_height;
                 for x in (0..w).filter(|x| take[y * w + x]) {
-                    row.px[cell(x)].copy_from_slice(&f.image.row(y)[cell(x)]);
+                    put(&mut row.px[cell(x)], &f.image.row(y)[cell(x)], self.own.get(cell(x).start / 4..cell(x).end / 4).filter(|_| first));
+                    row.from[x] = self.number;
                     // What replaces something covered can be the same button at another place.
                     let unsure = row.cells[x] == State::Covered && !inner(y) && state(y, x) == State::Seen;
                     row.cells[x] = if unsure { State::Passing } else { state(y, x) };
@@ -1018,31 +1494,73 @@ impl<S: Sink> Stitcher<S> {
                     }
                     if x > from {
                         let end = (x * CELL * 4).min(row.px.len());
-                        let bar = &mut row.px[from * CELL * 4..end];
-                        let ground = most_common(bar);
-                        bar.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&ground));
+                        row.px[from * CELL * 4..end].copy_from_slice(&self.ground[from * CELL * 4..end]);
                         self.covered += x - from;
                     }
                     x += 1;
                 }
+                for p in (0..self.own.len()).filter(|p| self.own[*p]) {
+                    // As in the column beside it
+                    let x = p / CELL;
+                    let beside = if x > 0 && self.held[x - 1] { x - 1 } else { x + 1 };
+                    if row.cells[beside] == State::Bar {
+                        row.px[p * 4..p * 4 + 4].copy_from_slice(&self.ground[p * 4..p * 4 + 4]);
+                    }
+                }
             }
-            self.sink.row(&row.px)?;
+            // The last picture may show what is fixed at the lower edge, and the first one everything.
+            let end = self.last.is_none() && self.done >= self.top + self.first_height / 2;
+            let last_row = self.number;
+            let trace = |r: &Row, x: usize| r.fixed[x] && (1..last_row).contains(&r.from[x]) && r.cells[x] != State::Bar;
+            let cell = |r: &Row, x: usize| x * CELL * 4..((x + 1) * CELL * 4).min(r.px.len());
+            let (mut run, mut gone, mut lacks) = (0, 0, 0);
+            for x in 0..row.cells.len() {
+                let px = &row.px[cell(&row, x)];
+                let shared = row.cells[x] == State::Bar || self.held.get(x) == Some(&true) || self.own.get(x * CELL..(x + 1) * CELL).is_some_and(|o| o.contains(&true));
+                let other = !end && !shared && row.fixed[x] && row.proof[x][0] != 0 && !row.proof[x].contains(&short(number(px)));
+                gone = if other { gone + 1 } else { 0 };
+                lacks += match gone { 0..=2 => 0, 3 => 3, _ => 1 };
+                // Plain ground looks fixed by chance, for example beside a button. It takes something on
+                // it, or the row above it, from the same picture.
+                let above = || self.above.as_ref().is_some_and(|a| trace(a, x) && a.from[x] == row.from[x] && a.px[cell(a, x)] != *px);
+                let is = !end && trace(&row, x) && (px.chunks_exact(4).any(|p| p != &px[..4]) || above());
+                // Something fixed is at least three cells wide.
+                run = if is { run + 1 } else { 0 };
+                self.traces += match run { 0..=2 => 0, 3 => 3, _ => 1 };
+            }
+            // One line alone can fit by chance.
+            self.missing += lacks.min(MISSING / 6);
+            self.write(&row.px)?;
+            self.above = Some(row);
             self.done += 1;
         }
         Ok(())
     }
 
+    /// One row of the content, with what is beside the pane.
+    fn write(&mut self, px: &[u8]) -> Result<(), String> {
+        let Some(((all, ground), p)) = self.around.as_ref().zip(self.pane) else { return self.sink.row(px) };
+        if self.done == 0 {
+            (0..p.y).try_for_each(|y| self.sink.row(all.row(y)))?;
+        }
+        let beside = if self.done < p.h as i64 { all.row(p.y + self.done as usize) } else { ground };
+        let mut row = beside.to_vec();
+        row[p.x * 4..(p.x + p.w) * 4].copy_from_slice(px);
+        self.sink.row(&row)
+    }
+
     /// The end is as the last picture has it, with a fixed footer or button once. Only if that
     /// picture is the lowest one: somebody may have scrolled back.
     fn place_end(&mut self, f: &Frame) {
-        if self.top as usize + f.image.h != self.height() {
+        if self.top as usize + f.image.h != self.content() {
             return;
         }
         for y in f.image.h / 2..f.image.h {
             let Some(row) = usize::try_from(self.top + y as i64 - self.done).ok().and_then(|i| self.rows.get_mut(i)) else { continue };
-            for x in (0..f.across).filter(|x| !self.bars.get(*x).is_some_and(|b| *b)) {
+            let footer = y >= self.floor;
+            for x in (0..f.across).filter(|x| !self.bars.get(*x).is_some_and(|b| *b) || footer && self.held.get(*x) == Some(&true)) {
                 let cell = x * CELL * 4..((x + 1) * CELL * 4).min(row.px.len());
-                if row.px[cell.clone()] != f.image.row(y)[cell.clone()] {
+                if footer || row.px[cell.clone()] != f.image.row(y)[cell.clone()] {
                     row.px[cell.clone()].copy_from_slice(&f.image.row(y)[cell]);
                     row.cells[x] = State::Covered;
                 }
@@ -1050,21 +1568,30 @@ impl<S: Sink> Stitcher<S> {
         }
     }
 
-    pub fn finish(mut self) -> Result<(S, usize), String> {
-        if let Some(f) = self.last.take() {
-            self.place_end(&f);
+    /// The rows, and whether something fixed is in them where it does not belong.
+    pub fn finish(mut self) -> Result<(S, usize, bool), String> {
+        let f = self.last.take();
+        if let Some(f) = &f {
+            self.place_end(f);
         }
         self.flush(0)?;
-        Ok((self.sink, self.done as usize))
+        let rows = self.height();
+        // What is below the pane is below its end.
+        if let (Some(all), Some(p)) = (f.and_then(|f| f.around), self.pane) {
+            let end = p.y + p.h;
+            for y in end..all.h {
+                let mut row = all.row(y).to_vec();
+                // These still belong to the pane. Beside it, they would show a piece of a list.
+                if let Some((_, ground)) = self.around.as_ref().filter(|_| y < end + Pane::EDGE && all.h > end + Pane::EDGE) {
+                    row[..p.x * 4].copy_from_slice(&ground[..p.x * 4]);
+                    row[(p.x + p.w) * 4..].copy_from_slice(&ground[(p.x + p.w) * 4..]);
+                }
+                self.sink.row(&row)?;
+            }
+        }
+        let mixed = self.is_mixed();
+        Ok((self.sink, rows, mixed))
     }
-}
-
-fn most_common(bar: &[u8]) -> [u8; 4] {
-    let mut count: HashMap<[u8; 4], usize> = HashMap::new();
-    for p in bar.chunks_exact(4) {
-        *count.entry([p[0], p[1], p[2], p[3]]).or_default() += 1;
-    }
-    count.into_iter().max_by_key(|(p, n)| (*n, *p)).map_or([255; 4], |c| c.0)
 }
 
 #[cfg(test)]
@@ -1148,7 +1675,8 @@ pub(crate) mod tests {
             out.push(s.add(Frame::new(v), None).unwrap());
         }
         let stats = Stats { segments: s.segments, most: s.most_rows, covered: s.covered };
-        let (px, h) = s.finish().unwrap();
+        let (px, h, mixed) = s.finish().unwrap();
+        assert!(!mixed);
         (out, Image { w, h, px }, stats)
     }
     struct Stats { segments: usize, most: usize, covered: usize }
@@ -1248,6 +1776,187 @@ pub(crate) mod tests {
         let blank = Image { w: 640, h: H, px: vec![255; 640 * H * 4] };
         let (a, b) = (Frame::new(p.crop(0, 0, 640, H)), Frame::new(blank));
         assert_eq!(motion(&a, &b, Some((100, 5))), Motion::Lost);
+    }
+
+    /// An invented program: a toolbar, a menu with few words on white, a list on dark ground, the
+    /// pane that scrolls, and a border below. Everything but the pane stays in place.
+    /// The last 24 columns of the pane are its scroll bar.
+    pub const PANE: Pane = Pane { x: 360, y: 60, w: 440, h: 528 };
+    pub const WIDE: usize = 416;
+    /// What is told of it
+    pub const TOLD: Pane = Pane { y: 60 + Pane::EDGE, h: 528 - 2 * Pane::EDGE, ..PANE };
+    pub fn panes(content: &Image, y: usize, seed: u64) -> Image {
+        let mut i = Image { w: 800, h: 600, px: vec![255; 800 * 600 * 4] };
+        bar(&mut i, 0, 0, 800, 44);
+        paint(&mut i, 0, 44, 800, 16, |_, _| [240; 3]);
+        paint(&mut i, 157, 60, 2, 528, |_, _| [210; 3]);
+        paint(&mut i, 160, 60, 200, 528, |_, _| [28, 20, 16]);
+        paint(&mut i, 0, 588, 800, 12, |_, _| [40; 3]);
+        let mut s = seed;
+        let mut words = |x: usize, y: usize, wide: usize, c: [u8; 3], i: &mut Image| {
+            let mut at = x;
+            while at + 30 < x + wide {
+                let (n, long) = (random(&mut s), 8 + (random(&mut s) % 30) as usize);
+                paint(i, at, y, long, 10, |xx, yy| if n >> ((xx / 2 + yy / 2 * 11) % 60) & 1 == 1 { c } else { [c[0] / 2 + 60; 3] });
+                at += long + 6;
+            }
+        };
+        // Lines and gaps of different heights; the lower part of the menu is empty.
+        for (k, y) in [70, 92, 114, 190, 212, 300, 390].into_iter().enumerate() {
+            words(12, y, 60 + k * 41 % 90, [30, 30, 30], &mut i);
+        }
+        // The last line of the list is cut off.
+        for k in 0..10 {
+            words(172, 68 + k * 57, 70 + k * 53 % 110, [230, 230, 230], &mut i);
+        }
+        for r in 0..PANE.h {
+            let at = ((PANE.y + r) * 800 + PANE.x) * 4;
+            i.px[at..at + WIDE * 4].copy_from_slice(content.row(y + r));
+        }
+        let x = PANE.x + WIDE;
+        paint(&mut i, x, PANE.y, 24, PANE.h, |_, _| [52; 3]);
+        for y in [PANE.y + 6, PANE.y + PANE.h - 12] {
+            paint(&mut i, x + 6, y, 12, 6, |x, y| if (x + y) % 4 < 2 { [160; 3] } else { [52; 3] });
+        }
+        let room = PANE.h - 36;
+        paint(&mut i, x + 5, PANE.y + 18 + y * room / content.h, 14, PANE.h * room / content.h, |_, _| [150; 3]);
+        // The border covers what is cut off.
+        paint(&mut i, 0, 588, 800, 12, |_, _| [40; 3]);
+        i
+    }
+
+    /// Everything around the pane once, down to a row, and beside its lower parts only the ground.
+    pub fn panes_whole(content: &Image, seed: u64, to: usize) -> Image {
+        let first = panes(content, 0, seed);
+        let mut out = first.crop(0, 0, 800, PANE.y);
+        for r in 0..content.h {
+            let mut row = if PANE.y + r < to {
+                first.row(PANE.y + r).to_vec()
+            } else {
+                let mut row = vec![255u8; 800 * 4];
+                row[157 * 4..159 * 4].copy_from_slice(&[210, 210, 210, 255].repeat(2));
+                row[160 * 4..360 * 4].copy_from_slice(&[28, 20, 16, 255].repeat(200));
+                row[(PANE.x + WIDE) * 4..].copy_from_slice(&[52, 52, 52, 255].repeat(24));
+                row
+            };
+            row[PANE.x * 4..(PANE.x + WIDE) * 4].copy_from_slice(content.row(r));
+            out.px.extend_from_slice(&row);
+        }
+        out.px.extend_from_slice(&first.crop(0, 588, 800, 12).px);
+        out.h = PANE.y + content.h + 12;
+        out
+    }
+
+    fn join_panes(content: &Image, by: usize, seed: u64, pane: Option<Pane>, blind: bool) -> (Image, bool, Vec<Added>) {
+        let mut s = Stitcher::new(Vec::new());
+        s.blind = blind;
+        if let Some(p) = pane {
+            s.set_pane(p).unwrap();
+        }
+        let end = content.h - PANE.h;
+        let added = (0..).map(|i| i * by).take_while(|y| *y < end).chain([end]).map(|y| {
+            let f = s.frame(panes(content, y, seed)).unwrap();
+            s.add(f, None).unwrap()
+        }).collect();
+        let (px, h, mixed) = s.finish().unwrap();
+        (Image { w: 800, h, px }, mixed, added)
+    }
+
+    /// The second real failure: three columns, of which only the last one scrolls. Pieces of the
+    /// other two were all over the picture, and nothing was said.
+    #[test]
+    fn only_the_pane_grows_and_everything_around_it_is_there_once() {
+        for seed in 1..6 {
+            let content = page(WIDE, 3000, seed);
+            let whole = panes_whole(&content, seed, 586);
+            for by in [40, 100, 200, 290] {
+                let (got, mixed, added) = join_panes(&content, by, seed, Some(TOLD), false);
+                assert!(added.iter().all(|a| matches!(a, Added::Rows(_))), "{added:?}");
+                assert_eq!((got.h, differs(&got, &whole), mixed), (whole.h, None, false), "seed {seed}, steps of {by}");
+            }
+        }
+    }
+
+    /// The program does not say what scrolls: the pictures alone prove it.
+    #[test]
+    fn columns_that_stay_are_found_without_knowing_the_pane() {
+        for seed in 1..9 {
+            let content = page(WIDE, 3000, seed);
+            let whole = panes_whole(&content, seed, 588);
+            for by in [40, 100, 200, 290] {
+                let (got, mixed, added) = join_panes(&content, by, seed, None, false);
+                let joined = added.iter().filter(|a| matches!(a, Added::Rows(_))).count();
+                assert_eq!((joined, got.h, mixed), (added.len(), whole.h, false), "seed {seed}, steps of {by}: {added:?}");
+                assert_eq!(differs(&got, &whole), None, "seed {seed}, steps of {by}");
+            }
+        }
+    }
+
+    /// Whatever the reason: if pieces of something fixed are in the picture again and again, it is
+    /// noticed.
+    #[test]
+    fn a_mixed_picture_is_never_silent() {
+        for seed in 1..9 {
+            let content = page(WIDE, 3000, seed);
+            let whole = panes_whole(&content, seed, 588);
+            for by in [40, 100, 200, 290] {
+                let (got, mixed, added) = join_panes(&content, by, seed, None, true);
+                // Without the scroll bar, whose handle does move.
+                let wide = (PANE.x + WIDE) * 4;
+                // In small steps only the first picture is damaged, and nothing is there twice.
+                let below = (600..got.h.min(whole.h) - 600).filter(|y| got.row(*y)[..wide] != whole.row(*y)[..wide]).count();
+                assert!(mixed || below == 0 && by == 40, "seed {seed}, steps of {by}: {below} rows are wrong, and nothing was said");
+                assert!(added.iter().all(|a| matches!(a, Added::Rows(_))), "nothing else would have stopped it");
+            }
+        }
+    }
+
+    /// The bars of a browser and of a page are together higher than a sixth of the area, and below
+    /// them a heading of the content sticks as well. Scrolled by hand, in many small steps.
+    #[test]
+    fn by_hand_a_high_header_and_a_heading_that_sticks_leave_nothing_behind() {
+        const TOP: usize = 110;
+        for seed in 1..9u64 {
+            let mut p = page(640, 3000, seed);
+            // The heading, first 60 rows further down
+            paint(&mut p, 0, 170, 640, 30, |x, y| if x > 20 && x < 420 && y > 8 && y < 20 && (x / 4 + y / 3) % 3 != 0 { [40, 60, 200] } else { [250; 3] });
+            let view = |y: usize| {
+                let mut i = p.crop(0, y, 640, 600);
+                if y + TOP > 170 {
+                    let heading = p.crop(0, 170, 640, 30);
+                    i.px[TOP * 640 * 4..(TOP + 30) * 640 * 4].copy_from_slice(&heading.px);
+                }
+                // Mostly plain, with little on it, and a line below
+                paint(&mut i, 0, 0, 640, TOP, |_, y| if y + 2 >= TOP { [90; 3] } else { [230, 236, 240] });
+                bar(&mut i, 30, 12, 90, 12);
+                bar(&mut i, 200, 60, 40, 14);
+                i
+            };
+            for old in [false, true] {
+                let mut out = Stitcher::new(Vec::new());
+                out.narrow = old;
+                let mut hand = crate::run::Hand::default();
+                let (mut r, mut y) = (seed * 77, 0usize);
+                while y < 2400 {
+                    // Where the heading begins to stick, it takes a short rest.
+                    for _ in 0..if y < 200 { 7 } else { 1 + random(&mut r) % 3 } {
+                        hand.picture(&mut out, Frame::new(view(y))).unwrap();
+                    }
+                    y = (y + 3 + random(&mut r) as usize % 90).min(2400);
+                }
+                for _ in 0..3 {
+                    hand.picture(&mut out, Frame::new(view(y))).unwrap();
+                }
+                let (px, h, mixed) = out.finish().unwrap();
+                let got = Image { w: 640, h, px };
+                let bad = (TOP..h).filter(|y| got.row(*y) != p.row(*y)).count();
+                if old {
+                    assert!(bad > 20 && mixed, "seed {seed}: {bad} rows are wrong, and nothing was said");
+                } else {
+                    assert_eq!((h, bad, mixed), (3000, 0, false), "seed {seed}");
+                }
+            }
+        }
     }
 
     /// Rows of 30, equal but for a small number.
